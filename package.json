@@ -35,6 +35,7 @@
     "build:vscode": "npm --workspace apps/vscode run build",
     "test:file-ops": "npm run build && npm run test:file-ops:dist",
     "test:file-ops:dist": "node scripts/test-file-ops-cross-platform.cjs",
+    "test:transfer": "npm run build:core && esbuild apps/vscode/scripts/test-transfer.ts --bundle --platform=node --alias:vscode=./apps/vscode/scripts/vscode-smoke-mock.cjs --outfile=.benchmarks/test-transfer.cjs && node .benchmarks/test-transfer.cjs",
     "test:central-paths": "node scripts/test-central-paths.cjs",
     "benchmark:file-ops": "npm run build && npm run benchmark:file-ops:dist",
     "benchmark:file-ops:dist": "node scripts/benchmark-file-ops.cjs",

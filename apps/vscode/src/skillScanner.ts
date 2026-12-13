@@ -16,7 +16,7 @@ async function scanToolSkillFiles(basePath: string, mode: "workspace" | "central
   const roots = await existingManagedSkillRoots(candidates);
   const seen = new Set<string>();
   for (const root of roots) {
-    const relativePaths = await collectManagedSkillFiles(root);
+    const relativePaths = await collectManagedSkillFiles(root, basePath);
     for (const relativePath of relativePaths) {
       if (seen.has(relativePath)) continue;
       seen.add(relativePath);
@@ -38,9 +38,9 @@ async function existingManagedSkillRoots(candidates: string[]): Promise<string[]
   return checks.filter((item) => item.exists).map((item) => item.candidate);
 }
 
-async function collectManagedSkillFiles(root: string): Promise<string[]> {
+async function collectManagedSkillFiles(root: string, basePath: string): Promise<string[]> {
   const skillsRoot = path.join(root, "skills");
-  const relativePaths = await collectFiles(skillsRoot, root);
+  const relativePaths = await collectFiles(skillsRoot, basePath);
   return relativePaths
     .map((relativePath) => normalizeRel(path.posix.join("skills", relativePath)))
     .filter(isManagedSkillPath);

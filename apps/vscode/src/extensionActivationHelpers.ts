@@ -46,10 +46,12 @@ export function createExtensionActivationHelpers(args: {
 
   const collectScopeHintsFromPlanItems = (items: TransferPlanItem[]): TransferScopeHint[] => {
     const scopeHints: TransferScopeHint[] = [];
+    const seen = new Set<string>();
     for (const item of items) {
       if (!item.selected) continue;
       const skillFolderRel = args.getSkillFolderRelativePath(item.relativePath);
-      if (!skillFolderRel) continue;
+      if (!skillFolderRel || seen.has(item.tool + ":" + skillFolderRel)) continue;
+      seen.add(item.tool + ":" + skillFolderRel);
       scopeHints.push({
         tool: item.tool,
         relativePath: skillFolderRel,

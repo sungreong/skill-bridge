@@ -1,6 +1,6 @@
-import { existsSync, promises as fs } from "node:fs";
+import { promises as fs } from "node:fs";
 import path from "node:path";
-import { collectFiles as collectCoreFiles } from "./vendor/core";
+import { assertContainedPath, collectFiles as collectCoreFiles } from "./vendor/core";
 import type { SkillTreeNode, ToolType } from "./types";
 import { localize } from "./uiLanguage";
 
@@ -44,10 +44,12 @@ export function normalizeRepoName(raw: string): string {
   return cleaned || "skills-installed";
 }
 
-export function getSkillRoot(basePath: string, tool: ToolType, mode: "workspace" | "central"): string {
+export async function getSkillRoot(basePath: string, tool: ToolType, mode: "workspace" | "central", relativePath = "skills"): Promise<string> {
   const roots = getSkillRootCandidates(basePath, tool, mode);
-  for (const candidate of roots) {
-    if (existsSync(candidate)) return candidate;
+  for (const root of roots) {
+    const target = path.join(root, relativePath);
+    await assertContainedPath(basePath, target);
+    if (await exists(target)) return root;
   }
   return roots[0];
 }
@@ -72,7 +74,14 @@ export function resolveSkillPath(basePath: string, tool: ToolType, relativePath:
   if (!isManagedSkillPath(normalized) || normalized.includes("..")) {
     throw new Error(localize("Only paths under skills are allowed."));
   }
-  return path.join(getSkillRoot(basePath, tool, mode), normalized);
+  return path.join(getWritableSkillRoot(basePath, tool, mode), normalized);
+}
+
+export async function resolveExistingSkillPath(basePath: string, tool: ToolType, relativePath: string, mode: "workspace" | "central"): Promise<string> {
+  const primary = resolveSkillPath(basePath, tool, relativePath, mode);
+  const normalized = normalizeRel(relativePath);
+  const root = await getSkillRoot(basePath, tool, mode, normalized);
+  return root === getWritableSkillRoot(basePath, tool, mode) ? primary : path.join(root, normalized);
 }
 
 export function suggestInstructionProfile(workspacePath: string): string {
@@ -123,11 +132,11 @@ export function resolveCentralInstructionPath(centralRepoPath: string, profileId
   return path.join(centralRepoPath, INSTRUCTION_ROOT, sanitizeInstructionProfileName(profileId), ...normalized.split("/"));
 }
 
-export function resolveOpenFolderTarget(
+export async function resolveOpenFolderTarget(
   basePath: string,
   mode: "workspace" | "central",
   node?: SkillTreeNode
-): string {
+): Promise<string> {
   if (!node || (node.kind !== "file" && node.kind !== "folder")) {
     return basePath;
   }
@@ -136,7 +145,7 @@ export function resolveOpenFolderTarget(
   if (!normalized) {
     return getSkillRoot(basePath, node.tool, mode);
   }
-  return resolveSkillPath(basePath, node.tool, normalized, mode);
+  return resolveExistingSkillPath(basePath, node.tool, normalized, mode);
 }
 
 export async function collectFiles(root: string, basePath: string): Promise<string[]> {
@@ -146,49 +155,47 @@ export async function collectFiles(root: string, basePath: string): Promise<stri
 export async function collectScopeEntries(
   toolRoot: string,
   scopeRelativePath: string,
-  scopeKind: "file" | "folder"
+  _scopeKind: "file" | "folder"
 ): Promise<Map<string, { relativePath: string; absolutePath: string; kind: "file" | "folder"; mtime: string | null; size: number | null }>> {
   const result = new Map<string, { relativePath: string; absolutePath: string; kind: "file" | "folder"; mtime: string | null; size: number | null }>();
-  const scopePath = path.join(toolRoot, scopeRelativePath);
-  if (!(await exists(scopePath))) return result;
-
-  const add = async (relativePath: string, absolutePath: string, kind: "file" | "folder"): Promise<void> => {
-    const stat = await fs.stat(absolutePath).catch(() => null);
-    result.set(relativePath, {
-      relativePath,
-      absolutePath,
-      kind,
-      mtime: stat ? stat.mtime.toISOString() : null,
-      size: kind === "file" && stat ? stat.size : null
-    });
-  };
-
-  const walk = async (dirPath: string, relPath: string): Promise<void> => {
-    await add(relPath, dirPath, "folder");
-    const entries = await fs.readdir(dirPath, { withFileTypes: true });
-    const childDirs: Array<{ absolute: string; relativePath: string }> = [];
-    for (const entry of entries) {
-      const absolute = path.join(dirPath, entry.name);
-      const childRel = normalizeRel(path.posix.join(relPath, entry.name));
-      if (!isManagedSkillPath(childRel)) continue;
-      if (entry.isDirectory()) {
-        childDirs.push({ absolute, relativePath: childRel });
-      } else if (entry.isFile()) {
-        await add(childRel, absolute, "file");
-      }
-    }
-    await mapLocalWithConcurrency(childDirs, 12, async (child) => {
-      await walk(child.absolute, child.relativePath);
-    });
-  };
-
-  const scopeStat = await fs.stat(scopePath).catch(() => null);
-  if (!scopeStat) return result;
-  if (scopeKind === "file" || scopeStat.isFile()) {
-    await add(normalizeRel(scopeRelativePath), scopePath, "file");
-    return result;
+  const normalized = normalizeRel(scopeRelativePath);
+  if (hasAbsolutePathSyntax(scopeRelativePath) || !isManagedSkillPath(normalized)
+      || normalized.includes(":") || normalized.split("/").some((part) => !part || part === ".." || part === ".")) {
+    throw new Error(localize("Only paths under skills are allowed."));
   }
-  await walk(scopePath, normalizeRel(scopeRelativePath));
+  const scopePath = path.join(toolRoot, normalized);
+  await assertContainedPath(path.dirname(toolRoot), scopePath);
+  const scopeStat = await fs.stat(scopePath).catch((error: unknown) => {
+    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return null;
+    throw error;
+  });
+  if (!scopeStat) return result;
+
+  const add = (relativePath: string, absolutePath: string, stat: import("node:fs").Stats): void => {
+    if (!stat.isDirectory() && !stat.isFile()) return;
+    result.set(relativePath, {
+      relativePath, absolutePath,
+      kind: stat.isDirectory() ? "folder" : "file",
+      mtime: stat.mtime.toISOString(),
+      size: stat.isFile() ? stat.size : null
+    });
+  };
+  add(normalized, scopePath, scopeStat);
+  // A file hint may point at a directory on the other side of a type conflict.
+  if (!scopeStat.isDirectory()) return result;
+
+  const pending = [{ absolute: scopePath, relative: normalized }];
+  for (const dir of pending) {
+    const entries = await fs.readdir(dir.absolute, { withFileTypes: true });
+    await mapLocalWithConcurrency(entries, 12, async (entry) => {
+      if (!entry.isDirectory() && !entry.isFile()) return;
+      const absolute = path.join(dir.absolute, entry.name);
+      const relative = path.posix.join(dir.relative, entry.name);
+      const stat = await fs.lstat(absolute);
+      add(relative, absolute, stat);
+      if (stat.isDirectory()) pending.push({ absolute, relative });
+    });
+  }
   return result;
 }
 

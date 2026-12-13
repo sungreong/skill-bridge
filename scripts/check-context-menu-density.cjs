@@ -9,7 +9,11 @@ const required = [
   "skillBridge.importSelected",
   "skillBridge.openGroupOverview",
   "skillBridge.workspaceGroupActions",
-  "skillBridge.centralGroupActions"
+  "skillBridge.centralGroupActions",
+  "skillBridge.copyWorkspaceGroupBetweenAgents",
+  "skillBridge.copyCentralGroupBetweenAgents",
+  "skillBridge.copyWorkspaceBetweenAgents",
+  "skillBridge.copyCentralBetweenAgents"
 ];
 
 const submenuOnly = [
@@ -20,13 +24,9 @@ const submenuOnly = [
   "createProjectPresetFromWorkspace",
   "showWorkspaceWarningReasons",
   "showCentralWarningReasons",
-  "copyWorkspaceBetweenAgents",
-  "copyCentralBetweenAgents",
   "renameGroup",
   "editGroupDescription",
   "deleteGroup",
-  "copyWorkspaceGroupBetweenAgents",
-  "copyCentralGroupBetweenAgents",
   "createProjectPresetFromWorkspaceGroup"
 ].map((name) => `skillBridge.${name}`);
 

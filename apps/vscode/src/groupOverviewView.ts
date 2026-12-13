@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import * as vscode from "vscode";
-import { resolveSkillPath } from "./skillPaths";
+import { resolveExistingSkillPath } from "./skillPaths";
 import { isManagedSkillPath, normalizeRel } from "./extensionSupport";
 import type { CentralSkillHistoryFile } from "./extensionHistoryTools";
 import { sourceDetail } from "./groupOverviewLabels";
@@ -31,6 +31,7 @@ export function createGroupOverviewTools(args: {
   persistGroups: (next: SelectionGroup[], selectedGroupId: string | null, options?: { skipExistenceValidation?: boolean }) => Promise<void>;
   getGroupTool: (group: SelectionGroup) => ToolType | "mixed" | null;
   exportGroup: (side: TreeSide, selectedGroup?: SelectionGroup, options?: { skipConfirm?: boolean; skipNotify?: boolean; skipRefresh?: boolean }) => Promise<{ copied: number; deleted: number; unchanged: number } | null>;
+  exportGroups: (side: TreeSide, selectedGroups: SelectionGroup[], options?: { mode?: "withSkills" | "groupOnly" }) => Promise<{ copied: number; deleted: number; unchanged: number } | null>;
   mirrorGroupToOtherSide: (group: SelectionGroup, options?: { requireExistingTargets?: boolean }) => Promise<boolean>;
   installSkillsForSide: (side: TreeSide) => Promise<void>;
   installNpxRepoForSide: (side: TreeSide, preset: NpxInstallPreset) => Promise<boolean>;
@@ -45,6 +46,7 @@ export function createGroupOverviewTools(args: {
     excludeId?: string;
   }) => void;
   toUserError: (error: unknown) => string;
+  copyGroupsToAgents: (groups: SelectionGroup[]) => Promise<void>;
 }): {
   openGroupOverview: (node?: GroupTreeNode) => Promise<void>;
 } {
@@ -131,6 +133,11 @@ export function createGroupOverviewTools(args: {
             }
             const updated = await updateNpxGroupFromMetadata(args, group, false);
             if (updated) await args.refresh();
+          } else if (isCopyGroupToAgentsMessage(message)) {
+            const group = findGroupOrThrow(args, message.groupId, args.tr("Could not find the group to copy."));
+            await args.copyGroupsToAgents([group]);
+          } else if (isCopyGroupsToAgentsMessage(message)) {
+            await copyGroupsToAgentsFromOverview(args, message.groupIds);
           } else if (isAddSkillsToGroupsMessage(message)) {
             await addSkillsToGroups(args, message.groupIds);
           } else if (isTransferGroupsMessage(message)) {
@@ -239,13 +246,7 @@ async function buildTargetRow(
       historyProject: record?.lastSourceProjectPath ?? tr("No history")
     };
   }
-  const absolutePath = (() => {
-    try {
-      return resolveSkillPath(basePath, selection.tool, relativePath, side);
-    } catch {
-      return null;
-    }
-  })();
+  const absolutePath = await resolveExistingSkillPath(basePath, selection.tool, relativePath, side).catch(() => null);
   if (!absolutePath) {
     return {
       path: `${selection.tool}/${relativePath}`,
@@ -295,6 +296,24 @@ function isTransferGroupMessage(message: unknown): message is { type: "transferG
   return record.type === "transferGroup"
     && typeof record.groupId === "string"
     && (record.mode === "withSkills" || record.mode === "groupOnly");
+}
+function isCopyGroupToAgentsMessage(message: unknown): message is { type: "copyGroupToAgents"; groupId: string } {
+  if (!message || typeof message !== "object") return false;
+  const record = message as Record<string, unknown>;
+  return record.type === "copyGroupToAgents" && typeof record.groupId === "string";
+}
+function isCopyGroupsToAgentsMessage(message: unknown): message is { type: "copyGroupsToAgents"; groupIds: string[] } {
+  if (!message || typeof message !== "object") return false;
+  const record = message as Record<string, unknown>;
+  return record.type === "copyGroupsToAgents" && Array.isArray(record.groupIds) && record.groupIds.every((id) => typeof id === "string");
+}
+async function copyGroupsToAgentsFromOverview(
+  args: Parameters<typeof createGroupOverviewTools>[0],
+  groupIds: string[]
+): Promise<void> {
+  const groups = groupIds.map((id) => args.state.groups.find((group) => group.id === id)).filter((group): group is SelectionGroup => !!group);
+  if (groups.length === 0) throw new Error(args.tr("Select one or more groups first."));
+  await args.copyGroupsToAgents(groups);
 }
 function isInstallNpxMessage(message: unknown): message is { type: "installNpx"; side: TreeSide } {
   if (!message || typeof message !== "object") return false;
@@ -410,16 +429,14 @@ async function addSkillsToGroups(args: Parameters<typeof createGroupOverviewTool
 async function transferGroups(args: Parameters<typeof createGroupOverviewTools>[0], groupIds: string[], mode: "withSkills" | "groupOnly"): Promise<void> {
   const groups = groupIds.map((id) => args.state.groups.find((group) => group.id === id)).filter((group): group is SelectionGroup => !!group);
   if (groups.length === 0) throw new Error(args.tr("Select one or more groups first."));
-  let changed = 0;
-  for (const group of groups) {
-    if (mode === "groupOnly" && await args.mirrorGroupToOtherSide(group, { requireExistingTargets: false })) changed += 1;
-    if (mode === "withSkills") {
-      const result = await args.exportGroup(group.side, group, { skipConfirm: true, skipNotify: true, skipRefresh: true });
-      if (result && result.copied + result.deleted > 0) changed += 1;
-    }
+  if (groups.some((group) => group.side !== groups[0].side)) {
+    throw new Error(args.tr("Select groups from the same side before applying."));
   }
-  await args.refresh();
-  vscode.window.showInformationMessage(args.tr("Selected group action complete: {0}/{1} changed", String(changed), String(groups.length)));
+  if (groups.length === 1 && mode === "withSkills") {
+    await args.exportGroup(groups[0].side, groups[0]);
+    return;
+  }
+  await args.exportGroups(groups[0].side, groups, { mode });
 }
 
 async function removeSkillsFromGroup(

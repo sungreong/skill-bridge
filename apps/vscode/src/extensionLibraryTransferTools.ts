@@ -18,7 +18,7 @@ export function createExtensionLibraryTransferTools(args: {
   };
   refresh: () => Promise<unknown>;
   exists: (path: string) => Promise<boolean>;
-  resolveSkillPath: (basePath: string, tool: ToolType, relativePath: string, side: TreeSide) => string;
+  resolveSkillPath: (basePath: string, tool: ToolType, relativePath: string, side: TreeSide) => Promise<string>;
   getSkillFolderRelativePath: (relativePath: string) => string | null;
   normalizeRel: (input: string) => string;
   isManagedSkillPath: (relativePath: string) => boolean;
@@ -28,12 +28,12 @@ export function createExtensionLibraryTransferTools(args: {
     side: TreeSide,
     selections: Array<{ tool: ToolType; relativePath: string }>,
     options?: { scopeHints?: TransferScopeHint[] }
-  ) => Promise<{ copied: number; deleted: number; unchanged: number; appliedScopeHints: TransferScopeHint[]; affectedGroupIds: string[] }>;
+  ) => Promise<{ copied: number; deleted: number; unchanged: number; failed: number; appliedScopeHints: TransferScopeHint[]; affectedGroupIds: string[] }>;
   mirrorGroupsByIds: (side: TreeSide, groupIds: string[]) => Promise<number>;
   selectPreferredGroupIds: (side: TreeSide, groupIds: string[], preferredGroupIds?: string[]) => string[];
   buildTransferPlan: (sourceSide: TreeSide, selections: Array<{ tool: ToolType; relativePath: string }>, options?: { scopeHints?: TransferScopeHint[] }) => Promise<TransferPlan>;
   openTransferManagerTab: (plan: TransferPlan, rebuildPlan: () => Promise<TransferPlan>) => Promise<TransferPlan | null | undefined>;
-  applyTransferPlan: (items: TransferPlan["items"], sourceProjectPath: string | null) => Promise<{ copied: number; deleted: number; unchanged: number }>;
+  applyTransferPlan: (items: TransferPlan["items"], sourceProjectPath: string | null) => Promise<{ copied: number; deleted: number; unchanged: number; failed: number }>;
   collectScopeHintsFromPlanItems: (items: TransferPlan["items"]) => TransferScopeHint[];
   collectAffectedGroupIdsForScopeHints: (side: TreeSide, scopeHints: TransferScopeHint[]) => string[];
   dedupeGroupTargets: (targets: GroupTarget[]) => GroupTarget[];
@@ -115,7 +115,7 @@ export function createExtensionLibraryTransferTools(args: {
     }
     const basePath = sourceSide === "workspace" ? args.state.workspacePath : args.state.centralRepoPath;
     const skillMdRel = `${skillFolderRel}/SKILL.md`;
-    const skillMdAbs = args.resolveSkillPath(basePath, tool, skillMdRel, sourceSide);
+    const skillMdAbs = await args.resolveSkillPath(basePath, tool, skillMdRel, sourceSide);
     if (!(await args.exists(skillMdAbs))) {
       vscode.window.showWarningMessage(args.tr("Skills without SKILL.md cannot be applied: {0}/{1}", String(tool), String(skillFolderRel)));
       return;
@@ -138,7 +138,7 @@ export function createExtensionLibraryTransferTools(args: {
     const scopeHints: TransferScopeHint[] = [{ kind, tool, relativePath }];
     const result = await args.transferSelections(sourceSide, selections, { scopeHints });
     await args.refresh();
-    const mirroredGroups = await args.mirrorGroupsByIds(
+    const mirroredGroups = result.failed ? 0 : await args.mirrorGroupsByIds(
       sourceSide,
       args.selectPreferredGroupIds(sourceSide, result.affectedGroupIds, preferredGroupIds)
     );
@@ -182,7 +182,7 @@ export function createExtensionLibraryTransferTools(args: {
       const skillFolderRel = args.getSkillFolderRelativePath(target.relativePath);
       if (!skillFolderRel) continue;
       const skillMdRel = `${skillFolderRel}/SKILL.md`;
-      const skillMdAbs = args.resolveSkillPath(basePath, target.tool, skillMdRel, sourceSide);
+      const skillMdAbs = await args.resolveSkillPath(basePath, target.tool, skillMdRel, sourceSide);
       if (!(await args.exists(skillMdAbs))) continue;
 
       const matched = sourceFiles.filter((file) => {
@@ -203,7 +203,7 @@ export function createExtensionLibraryTransferTools(args: {
 
     const result = await args.transferSelections(sourceSide, selections, { scopeHints });
     await args.refresh();
-    const mirroredGroups = await args.mirrorGroupsByIds(
+    const mirroredGroups = result.failed ? 0 : await args.mirrorGroupsByIds(
       sourceSide,
       args.selectPreferredGroupIds(sourceSide, result.affectedGroupIds, preferredGroupIds)
     );
@@ -239,7 +239,7 @@ export function createExtensionLibraryTransferTools(args: {
 
     const buildPreselectedPlan = async (): Promise<TransferPlan> => {
       const plan = await args.buildTransferPlan(sourceSide, [], { scopeHints });
-      return { ...plan, items: plan.items.map((item) => ({ ...item, selected: selectedStatusSet.has(item.status) })) };
+      return { ...plan, items: plan.items.map((item) => ({ ...item, selected: !item.summaryOnly && selectedStatusSet.has(item.status) })) };
     };
 
     const plan = await buildPreselectedPlan();
@@ -255,7 +255,7 @@ export function createExtensionLibraryTransferTools(args: {
     const result = await args.applyTransferPlan(resolved.items, sourceSide === "workspace" ? args.state.workspacePath : null);
     await args.refresh();
     const appliedScopeHints = args.collectScopeHintsFromPlanItems(resolved.items);
-    const mirroredGroups = await args.mirrorGroupsByIds(sourceSide, args.collectAffectedGroupIdsForScopeHints(sourceSide, appliedScopeHints));
+    const mirroredGroups = result.failed ? 0 : await args.mirrorGroupsByIds(sourceSide, args.collectAffectedGroupIdsForScopeHints(sourceSide, appliedScopeHints));
     return {
       requested,
       processed: appliedScopeHints.length,
@@ -385,7 +385,7 @@ export function createExtensionLibraryTransferTools(args: {
     let deleted = 0;
     let skipped = 0;
     for (const target of collapsed) {
-      const absolutePath = args.resolveSkillPath(basePath, target.tool, target.relativePath, side);
+      const absolutePath = await args.resolveSkillPath(basePath, target.tool, target.relativePath, side);
       if (!(await args.exists(absolutePath))) {
         skipped += 1;
         continue;

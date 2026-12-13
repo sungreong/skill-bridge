@@ -1,4 +1,4 @@
-import { existsSync, promises as fs } from "node:fs";
+import { promises as fs } from "node:fs";
 import type { Stats } from "node:fs";
 import path from "node:path";
 import type { SkillFile, ToolType } from "./types";
@@ -15,8 +15,7 @@ import {
   summarizeGroupTargets
 } from "./extensionGroupTools";
 import {
-  getSkillRootCandidates,
-  resolveSkillPath
+  getSkillRootCandidates
 } from "./skillPaths";
 import type { SkillTreeProvider } from "./views/skillTreeProvider";
 import type {
@@ -60,14 +59,6 @@ function isoOrNull(value: number): string | null {
   return Number.isFinite(value) && value > 0 ? new Date(value).toISOString() : null;
 }
 
-function safeResolveSkillPath(basePath: string, tool: ToolType, relativePath: string, mode: "workspace" | "central"): string | null {
-  try {
-    return resolveSkillPath(basePath, tool, relativePath, mode);
-  } catch {
-    return null;
-  }
-}
-
 export function createLibraryPayloadBuilder(deps: LibraryPayloadBuilderDeps): () => Promise<LibraryPayload> {
   return async (): Promise<LibraryPayload> => {
     const dedupeSkills = (skills: SkillFile[]): SkillFile[] => {
@@ -83,30 +74,32 @@ export function createLibraryPayloadBuilder(deps: LibraryPayloadBuilderDeps): ()
     };
     const dedupeValidSkills = (skills: SkillFile[]): SkillFile[] =>
       enforceSkillMdInventory(dedupeSkills(skills)).validFiles;
-    const snapshotFromTree = (side: TreeSide, basePath: string): SkillFile[] => {
+    const snapshotFromTree = async (side: TreeSide, basePath: string, scanned: SkillFile[]): Promise<SkillFile[]> => {
       const provider = side === "workspace" ? deps.workspaceProvider : deps.centralProvider;
-      const skills = provider.getAllSelections()
-        .filter((item) => isManagedSkillPath(item.relativePath))
-        .map((item) => {
-          const normalizedRel = normalizeRel(item.relativePath);
-          const roots = getSkillRootCandidates(basePath, item.tool, side);
-          const foundRoot = roots.find((root) => existsSync(path.join(root, normalizedRel))) ?? roots[0];
-          return {
-            tool: item.tool,
-            relativePath: normalizedRel,
-            absolutePath: path.join(foundRoot, normalizedRel)
-          } satisfies SkillFile;
-        });
-      return dedupeSkills(skills);
+      const known = new Set(scanned.map((file) => `${file.tool}:${normalizeRel(file.relativePath)}`));
+      const missing = provider.getAllSelections().filter((item) =>
+        isManagedSkillPath(item.relativePath) && !known.has(`${item.tool}:${normalizeRel(item.relativePath)}`)
+      );
+      const extras = await mapWithConcurrency(missing, 12, async ({ tool, relativePath }) => {
+        for (const root of getSkillRootCandidates(basePath, tool, side)) {
+          const absolutePath = path.join(root, relativePath);
+          if ((await statOf(absolutePath))?.isFile()) return { tool, relativePath, absolutePath };
+        }
+        return null;
+      });
+      return dedupeValidSkills([...scanned, ...extras.filter((file): file is SkillFile => file !== null)]);
     };
-
-    let workspaceSkills = dedupeValidSkills([
-      ...deps.state.workspaceSkills,
-      ...snapshotFromTree("workspace", deps.state.workspacePath)
-    ]);
-    let centralSkills = dedupeValidSkills([
-      ...deps.state.centralSkills,
-      ...snapshotFromTree("central", deps.state.centralRepoPath)
+    const statCache = new Map<string, Promise<Stats | null>>();
+    const statOf = (targetPath: string): Promise<Stats | null> => {
+      const cached = statCache.get(targetPath);
+      if (cached) return cached;
+      const pending = fs.stat(targetPath).catch(() => null);
+      statCache.set(targetPath, pending);
+      return pending;
+    };
+    let [workspaceSkills, centralSkills] = await Promise.all([
+      snapshotFromTree("workspace", deps.state.workspacePath, deps.state.workspaceSkills),
+      snapshotFromTree("central", deps.state.centralRepoPath, deps.state.centralSkills)
     ]);
 
     if (workspaceSkills.length === 0 || centralSkills.length === 0) {
@@ -135,36 +128,32 @@ export function createLibraryPayloadBuilder(deps: LibraryPayloadBuilderDeps): ()
       centralSkills.map((item) => [`${item.tool}:${item.relativePath}`, item] as const)
     );
     const allKeys = new Set<string>([...workspaceMap.keys(), ...centralMap.keys()]);
-    const statCache = new Map<string, Stats | null>();
-    const equalCache = new Map<string, boolean>();
-
-    const statOf = async (targetPath: string): Promise<Stats | null> => {
-      if (statCache.has(targetPath)) return statCache.get(targetPath) ?? null;
-      const stat = await fs.stat(targetPath).catch(() => null);
-      statCache.set(targetPath, stat);
-      return stat;
+    const comparisons = new Map<string, Promise<boolean>>();
+    const compareFiles = async (left: string, right: string): Promise<boolean> => {
+      const [a, b] = await Promise.all([statOf(left), statOf(right)]);
+      if (!a?.isFile() || !b?.isFile() || a.size !== b.size) return false;
+      return deps.isSameFileContent(left, right, a.size, b.size);
     };
-    const filesEqual = async (leftPath: string, rightPath: string): Promise<boolean> => {
-      const cacheKey = `${leftPath}::${rightPath}`;
-      const reverseKey = `${rightPath}::${leftPath}`;
-      if (equalCache.has(cacheKey)) return equalCache.get(cacheKey) ?? false;
-      if (equalCache.has(reverseKey)) return equalCache.get(reverseKey) ?? false;
-      const [leftStat, rightStat] = await Promise.all([statOf(leftPath), statOf(rightPath)]);
-      if (!leftStat || !rightStat || !leftStat.isFile() || !rightStat.isFile()) {
-        equalCache.set(cacheKey, false);
-        return false;
+    const filesEqual = (key: string, left: string, right: string): Promise<boolean> => {
+      const cached = comparisons.get(key);
+      if (cached) return cached;
+      const pending = compareFiles(left, right);
+      comparisons.set(key, pending);
+      return pending;
+    };
+    const isDirectory = async (side: TreeSide, tool: ToolType, relativePath: string): Promise<boolean> => {
+      const base = side === "workspace" ? deps.state.workspacePath : deps.state.centralRepoPath;
+      for (const root of getSkillRootCandidates(base, tool, side)) {
+        const stat = await statOf(path.join(root, relativePath));
+        if (stat) return stat.isDirectory();
       }
-      const same = await deps.isSameFileContent(leftPath, rightPath, Number(leftStat.size), Number(rightStat.size));
-      equalCache.set(cacheKey, same);
-      return same;
+      return false;
     };
 
     const buildSide = async (side: TreeSide): Promise<LibrarySideView> => {
       const sideMap = side === "workspace" ? workspaceMap : centralMap;
       const otherMap = side === "workspace" ? centralMap : workspaceMap;
       const sideGroups = deps.state.groups.filter((group) => group.side === side);
-      const mode = side === "workspace" ? "workspace" : "central";
-      const basePath = side === "workspace" ? deps.state.workspacePath : deps.state.centralRepoPath;
       const sideAssetMeta = side === "workspace" ? deps.state.workspaceAssetMeta : deps.state.centralAssetMeta;
 
       const rows = await mapWithConcurrency([...allKeys], 32, async (key): Promise<LibraryEntry | null> => {
@@ -176,23 +165,19 @@ export function createLibraryPayloadBuilder(deps: LibraryPayloadBuilderDeps): ()
         if (!folder) return null;
         const sideFile = sideMap.get(key);
         const otherFile = otherMap.get(key);
-        const expectedSidePath = safeResolveSkillPath(basePath, tool, relativePath, mode);
-        const expectedFolderPath = safeResolveSkillPath(basePath, tool, folder, mode);
-        const folderStat = sideFile && expectedFolderPath ? await statOf(expectedFolderPath) : null;
+        const folderStat = sideFile
+          ? await statOf(path.resolve(sideFile.absolutePath, path.relative(relativePath, folder)))
+          : null;
         const assetMeta = sideAssetMeta.get(`${tool}:${folder}`);
 
         let status: LibraryStatus = "same";
         if (sideFile && !otherFile) {
           const otherMode = side === "workspace" ? "central" : "workspace";
-          const otherBase = side === "workspace" ? deps.state.centralRepoPath : deps.state.workspacePath;
-          const otherExpectedPath = safeResolveSkillPath(otherBase, tool, relativePath, otherMode);
-          const otherExpectedStat = otherExpectedPath ? await statOf(otherExpectedPath) : null;
-          status = otherExpectedStat?.isDirectory() ? "typeChanged" : "added";
+          status = await isDirectory(otherMode, tool, relativePath) ? "typeChanged" : "added";
         } else if (!sideFile && otherFile) {
-          const sideExpectedStat = expectedSidePath ? await statOf(expectedSidePath) : null;
-          status = sideExpectedStat?.isDirectory() ? "typeChanged" : "removed";
+          status = await isDirectory(side, tool, relativePath) ? "typeChanged" : "removed";
         } else if (sideFile && otherFile) {
-          status = await filesEqual(sideFile.absolutePath, otherFile.absolutePath) ? "same" : "modified";
+          status = await filesEqual(key, sideFile.absolutePath, otherFile.absolutePath) ? "same" : "modified";
         }
 
         const matchingGroups = sideGroups

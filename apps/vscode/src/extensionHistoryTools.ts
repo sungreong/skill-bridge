@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import * as vscode from "vscode";
 import { renderGroupInfoHtml as renderGroupInfoHtmlMarkup } from "./groupMetadata";
 import { isManagedSkillPath, normalizeRel } from "./extensionSupport";
-import { resolveSkillPath, getWritableSkillRoot } from "./skillPaths";
+import { resolveExistingSkillPath, getWritableSkillRoot } from "./skillPaths";
 import { legacySkillHistoryStorePath, skillHistoryStorePath } from "./storagePaths";
 import type { SelectionGroup, SkillFile, SkillSelection, SkillTreeNode, ToolType, TransferPlanItem } from "./types";
 import type { UiLanguage } from "./uiLanguage";
@@ -250,7 +250,7 @@ export function createHistoryTools(args: {
     for (const file of files) {
       const key = `${file.tool}:${normalizeRel(file.relativePath)}`;
       const history = db.records[key];
-      const absolutePath = resolveSkillPath(basePath, file.tool, file.relativePath, mode);
+      const absolutePath = await resolveExistingSkillPath(basePath, file.tool, file.relativePath, mode);
       const stat = await fs.stat(absolutePath).catch(() => null);
       rows.push({
         targetPath: `${file.tool}/${file.relativePath}`,

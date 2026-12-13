@@ -1,7 +1,8 @@
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import * as vscode from "vscode";
-import { getSkillRoot, getWritableSkillRoot, resolveOpenFolderTarget, resolveSkillPath } from "./skillPaths";
+import { assertContainedPath } from "./vendor/core";
+import { getSkillRoot, getWritableSkillRoot, resolveOpenFolderTarget, resolveExistingSkillPath } from "./skillPaths";
 import { createFileUriFromAbsolutePath, isManagedSkillPath, isWithinPath, normalizeRel } from "./extensionSupport";
 import type { SkillTreeNode, ToolType } from "./types";
 
@@ -201,6 +202,7 @@ export function createNodeActionTools(args: {
         return;
       }
       const target = path.join(toolRoot, nextRel);
+      await assertContainedPath(basePath, target);
       if (await args.exists(target)) {
         vscode.window.showWarningMessage(args.tr("An item with the same name already exists."));
         return;
@@ -210,7 +212,7 @@ export function createNodeActionTools(args: {
         await fs.mkdir(target, { recursive: true });
       } else {
         await fs.mkdir(path.dirname(target), { recursive: true });
-        await fs.writeFile(target, "", "utf8");
+        await fs.writeFile(target, "", { flag: "wx" });
       }
       await args.refresh();
       vscode.window.showInformationMessage(args.tr("{0} created.", String(kind === "folder" ? "Folder" : "File")));
@@ -223,7 +225,7 @@ export function createNodeActionTools(args: {
     try {
       if (!args.state.workspacePath || !args.state.centralRepoPath) await args.refresh();
       const basePath = side === "workspace" ? args.state.workspacePath : args.state.centralRepoPath;
-      const targetPath = resolveOpenFolderTarget(basePath, side, node);
+      const targetPath = await resolveOpenFolderTarget(basePath, side, node);
       let folderPath = targetPath;
       if (!(await args.exists(targetPath))) {
         const createLabel = args.tr("Create Folder");
@@ -279,7 +281,7 @@ export function createNodeActionTools(args: {
             vscode.window.showWarningMessage(args.tr("The skills root cannot be changed."));
             return;
           }
-          const sourceRoot = getSkillRoot(basePath, deleteNode.tool, side);
+          const sourceRoot = await getSkillRoot(basePath, deleteNode.tool, side, relativePath);
           const sourceAbs = path.join(sourceRoot, relativePath);
           if (!isWithinPath(sourceRoot, sourceAbs)) {
             vscode.window.showWarningMessage(args.tr("Only paths under the skills folder are allowed."));
@@ -307,6 +309,7 @@ export function createNodeActionTools(args: {
             skipped += 1;
             continue;
           }
+          await assertContainedPath(basePath, target.absolutePath);
           await fs.rm(target.absolutePath, { recursive: true, force: true });
           deleted += 1;
         }
@@ -336,7 +339,7 @@ export function createNodeActionTools(args: {
         return;
       }
       const basePath = side === "workspace" ? args.state.workspacePath : args.state.centralRepoPath;
-      const sourceRoot = getSkillRoot(basePath, targetNode.tool, side);
+      const sourceRoot = await getSkillRoot(basePath, targetNode.tool, side, targetNode.relativePath);
       const sourceAbs = path.join(sourceRoot, targetNode.relativePath);
       if (!(await args.exists(sourceAbs))) {
         vscode.window.showWarningMessage(args.tr("Could not find the target path."));
@@ -358,6 +361,8 @@ export function createNodeActionTools(args: {
       }
       if (nextRel === targetNode.relativePath) return;
       const nextAbs = path.join(sourceRoot, nextRel);
+      await Promise.all([assertContainedPath(basePath, sourceAbs), assertContainedPath(basePath, nextAbs)]);
+      if (isWithinPath(sourceAbs, nextAbs)) throw new Error(args.tr("Only paths under the skills folder are allowed."));
       if (await args.exists(nextAbs)) {
         vscode.window.showWarningMessage(args.tr("An item with the same name already exists."));
         return;
@@ -407,7 +412,7 @@ export function createNodeActionTools(args: {
         return;
       }
       const basePath = side === "workspace" ? args.state.workspacePath : args.state.centralRepoPath;
-      const absolutePath = resolveSkillPath(basePath, targetNode.tool, targetNode.relativePath, side);
+      const absolutePath = await resolveExistingSkillPath(basePath, targetNode.tool, targetNode.relativePath, side);
       if (!(await args.exists(absolutePath))) {
         vscode.window.showWarningMessage(args.tr("Could not find the target path."));
         return;
@@ -437,7 +442,8 @@ export function createNodeActionTools(args: {
       const targetFolderRel = resolvePasteFolder(selected);
       let copied = 0;
       for (const entry of args.state.clipboard.entries) {
-        const sourceRoot = getSkillRoot(side === "workspace" ? args.state.workspacePath : args.state.centralRepoPath, entry.tool, side);
+        const basePath = side === "workspace" ? args.state.workspacePath : args.state.centralRepoPath;
+        const sourceRoot = await getSkillRoot(basePath, entry.tool, side, entry.relativePath);
         const sourceAbs = path.join(sourceRoot, entry.relativePath);
         if (!(await args.exists(sourceAbs))) continue;
         const baseName = path.posix.basename(entry.relativePath);
@@ -449,7 +455,9 @@ export function createNodeActionTools(args: {
           if (destinationBaseRel === sourceRel || destinationBaseRel.startsWith(`${sourceRel}/`)) continue;
         }
         const destinationRel = await getUniqueCopyRelativePath(sourceRoot, destinationBaseRel, entry.kind);
-        await args.copyNode(sourceAbs, path.join(sourceRoot, destinationRel));
+        const destination = path.join(sourceRoot, destinationRel);
+        await assertContainedPath(basePath, destination);
+        await args.copyNode(sourceAbs, destination);
         copied += 1;
       }
       await args.refresh();
@@ -477,7 +485,7 @@ export function createNodeActionTools(args: {
       return;
     }
     const fileRel = `${skillRel}/SKILL.md`;
-    const fileAbs = resolveSkillPath(basePath, target.tool, fileRel, side);
+    const fileAbs = await resolveExistingSkillPath(basePath, target.tool, fileRel, side);
     if (!(await args.exists(fileAbs))) {
       const createLabel = args.tr("Create");
       const create = await vscode.window.showInformationMessage(args.tr("SKILL.md does not exist. Create it now?"), createLabel);

@@ -1,4 +1,4 @@
-import { constants as fsConstants, existsSync, promises as fs, type Dirent, type Stats } from "node:fs";
+import { isSameFileContent } from "./vendor/core";
 import { execFile, spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -47,7 +47,7 @@ import {
   normalizeRepoName,
   resolveCentralInstructionPath,
   resolveOpenFolderTarget,
-  resolveSkillPath,
+  resolveExistingSkillPath,
   resolveWorkspaceInstructionPath,
   ROOT_INSTRUCTION_FILES,
   sanitizeInstructionProfileName,
@@ -251,7 +251,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   let groupStateTools: ReturnType<typeof createExtensionGroupStateTools> | null = null;
   let libraryTransferTools: ReturnType<typeof createExtensionLibraryTransferTools> | null = null;
-  let instructionTransferTools: ReturnType<typeof createExtensionInstructionTransferTools> | null = null;
   let transferManagerTools: ReturnType<typeof createTransferManager> | null = null;
   let installTransferTools: ReturnType<typeof createInstallTransferTools> | null = null;
   let refreshRuntimeTools: ReturnType<typeof createExtensionRefreshRuntime> | null = null;
@@ -299,7 +298,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     openTransferExplorerPanel: () => openTransferExplorerPanel(),
     installSkillsForSide: (side) => requireToolset(installTransferTools, "installTransferTools").installSkillsForSide(side),
     persistGroups: (next, selectedGroupId, options) => requireToolset(groupStateTools, "groupStateTools").persistGroups(next, selectedGroupId, options),
-    isSameFileContent: (src, dst, srcSize, dstSize) => requireToolset(instructionTransferTools, "instructionTransferTools").isSameFileContent(src, dst, srcSize, dstSize),
+    isSameFileContent,
     toUserError
   });
   const { openTransferExplorerPanel } = createTransferExplorerTools({
@@ -318,7 +317,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     deleteComparedGroupsFromExplorer: (targetSide, groupIds) => requireToolset(libraryTransferTools, "libraryTransferTools").deleteComparedGroupsFromExplorer(targetSide, groupIds),
     openLibraryDiff: (sourceSide, tool, relativePath, kind) => openLibraryDiff(sourceSide, tool, relativePath, kind),
     exportGroup: (side, group) => requireToolset(groupStateTools, "groupStateTools").exportGroup(side, group),
-    isSameFileContent: (src, dst, srcSize, dstSize) => requireToolset(instructionTransferTools, "instructionTransferTools").isSameFileContent(src, dst, srcSize, dstSize),
+    isSameFileContent,
     toUserError
   });
 
@@ -354,6 +353,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     resolveGroupingNodes,
     addSelectionToExistingGroup,
     exportGroup,
+    exportGroups,
     getSideSkillFiles,
     resolveGroup,
     getSelectedNodes,
@@ -475,9 +475,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     getWizardAssetPicks,
     statusLabelForWizard,
     getWritableSkillRoot: (basePath, tool, mode) => getWritableSkillRoot(basePath, tool, mode),
-    getSkillRoot: (basePath, tool, mode) => getSkillRoot(basePath, tool, mode),
+    getSkillRoot,
     exists,
-    copyNode,
     targetExistsInFiles,
     targetsToSelections,
     transferSelections: (side, selections, options) => transferSelections(side, selections, options),
@@ -489,7 +488,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await upsertHydratedWorkspaceGroup(packName, packId, targets);
     }
   });
-  const { runAgentCopyWizard, runGroupAgentCopyWizard } = createAgentCopyTools({
+  const { runAgentCopyWizard, runGroupAgentCopyWizard, copyGroupsToAgents } = createAgentCopyTools({
     tr,
     toUserError,
     handleError,
@@ -508,10 +507,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     getGroupTool,
     dedupeGroupTargets,
     isManagedSkillPath,
-    getSkillRoot: (basePath, tool, mode) => getSkillRoot(basePath, tool, mode),
+    getSkillRoot,
     getWritableSkillRoot: (basePath, tool, mode) => getWritableSkillRoot(basePath, tool, mode),
     exists,
-    copyNode,
     persistGroups: (next, selectedGroupId, options) => persistGroups(next, selectedGroupId, options),
     groupsEquivalent
   });
@@ -557,11 +555,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     tr, getUiLanguage: () => uiLanguage, refresh: async () => void (await refresh()), applyPanelBranding, state, loadCentralSkillHistory, targetsToSelections, getGroupTool,
     persistGroups: (next, selectedGroupId, options) => persistGroups(next, selectedGroupId, options),
     exportGroup: (side, selectedGroup, options) => exportGroup(side, selectedGroup, options),
+    exportGroups: (side, selectedGroups, options) => exportGroups(side, selectedGroups, options),
     mirrorGroupToOtherSide: (group, options) => mirrorGroupToOtherSide(group, options),
     installSkillsForSide: (side) => requireToolset(installTransferTools, "installTransferTools").installSkillsForSide(side), installNpxRepoForSide: (side, preset) => requireToolset(installTransferTools, "installTransferTools").installNpxRepoForSide(side, preset),
     assignTargetsToGroupMany: (side, groupId, targets) => assignTargetsToGroupMany(side, groupId, targets),
     unassignTargetsFromGroupMany: (side, groupId, targets) => unassignTargetsFromGroupMany(side, groupId, targets),
-    ensureUniqueGroupNameForTool, toUserError
+    ensureUniqueGroupNameForTool, toUserError,
+    copyGroupsToAgents: (groups) => copyGroupsToAgents(groups)
   });
   const { openNpxSkillLibrary } = createNpxSkillLibraryTools({ tr, getUiLanguage: () => uiLanguage, refresh: async () => void (await refresh()), applyPanelBranding, state, getGroupTool, installSkillsForSide: (side) => requireToolset(installTransferTools, "installTransferTools").installSkillsForSide(side), installSkillsCommandForSide: (side) => requireToolset(installTransferTools, "installTransferTools").installSkillsCommandForSide(side), installNpxRepoForSide: (side, preset) => requireToolset(installTransferTools, "installTransferTools").installNpxRepoForSide(side, preset), openGroupOverview, persistGroups: (next, selectedGroupId, options) => persistGroups(next, selectedGroupId, options), toUserError, handleError });
   const {
@@ -637,17 +637,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     tr,
     toUserError,
     handleError,
-    output,
     getUiLanguage: () => uiLanguage,
     applyPanelBranding,
     getWorkspacePath: () => state.workspacePath,
     getCentralRepoPath: () => state.centralRepoPath,
     getGroups: () => state.groups,
     uniqueSelections,
-    exists,
-    copyNode,
     openTransferDiff,
-    isSameFileContent: (src, dst, srcSize, dstSize) => requireToolset(instructionTransferTools, "instructionTransferTools").isSameFileContent(src, dst, srcSize, dstSize),
+    isSameFileContent,
     updateCentralSkillHistory
   });
   const {
@@ -662,7 +659,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     tr,
     state,
     skillDiagnostics,
-    isSameFileContent: (src, dst, srcSize, dstSize) => requireToolset(instructionTransferTools, "instructionTransferTools").isSameFileContent(src, dst, srcSize, dstSize)
+    isSameFileContent
   });
   refreshRuntimeTools = createExtensionRefreshRuntime({
     tr,
@@ -747,7 +744,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     state,
     refresh: async () => void (await refresh()),
     exists,
-    resolveSkillPath,
+    resolveSkillPath: resolveExistingSkillPath,
     getSkillFolderRelativePath,
     normalizeRel,
     isManagedSkillPath,
@@ -777,7 +774,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     collapseLibraryTargets
   } = libraryTransferTools;
 
-  instructionTransferTools = createExtensionInstructionTransferTools({
+  const instructionTransferTools = createExtensionInstructionTransferTools({
     tr,
     toUserError,
     handleError,
@@ -817,8 +814,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     getInstructionTransferTargets,
     transferInstructions,
     summarizeInstructionProfiles,
-    openInstructionDiff,
-    isSameFileContent
+    openInstructionDiff
   } = instructionTransferTools;
   const {
     buildAddMoveWizardPayload,

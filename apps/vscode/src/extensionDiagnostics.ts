@@ -1,6 +1,7 @@
-import { existsSync, promises as fs } from "node:fs";
+import { promises as fs } from "node:fs";
 import * as vscode from "vscode";
-import { resolveSkillPath } from "./skillPaths";
+import path from "node:path";
+import { getWritableSkillRoot } from "./skillPaths";
 import {
   createFileUriFromAbsolutePath,
   containsWorkspaceSpecificPath,
@@ -49,7 +50,7 @@ export function createDiagnosticsTools(args: CreateDiagnosticsArgs): {
     rootRelativePath: string;
     hasManifest: boolean;
     fileCount: number;
-    totalBytes: number;
+    sizes: Map<string, number>;
     updatedAt: string | null;
     files: SkillFile[];
     warnings: SkillAssetWarning[];
@@ -109,22 +110,18 @@ export function createDiagnosticsTools(args: CreateDiagnosticsArgs): {
     return warnings;
   };
 
-  const assetDraftChanged = async (left: { files: SkillFile[] }, right: { files: SkillFile[] }): Promise<boolean> => {
-    const leftByInner = new Map(left.files.map((file) => [getSkillInnerRelativePath(file.relativePath), file] as const));
-    const rightByInner = new Map(right.files.map((file) => [getSkillInnerRelativePath(file.relativePath), file] as const));
-    const allInner = new Set<string>([...leftByInner.keys(), ...rightByInner.keys()]);
-    const comparisons = await mapWithConcurrency([...allInner], 16, async (inner) => {
-      const leftFile = leftByInner.get(inner);
-      const rightFile = rightByInner.get(inner);
-      if (!leftFile || !rightFile) return true;
-      const [leftStat, rightStat] = await Promise.all([
-        fs.stat(leftFile.absolutePath).catch(() => null),
-        fs.stat(rightFile.absolutePath).catch(() => null)
-      ]);
-      if (!leftStat?.isFile() || !rightStat?.isFile()) return true;
-      return !(await args.isSameFileContent(leftFile.absolutePath, rightFile.absolutePath, leftStat.size, rightStat.size));
-    });
-    return comparisons.some(Boolean);
+  const assetDraftChanged = async (left: Draft, right: Draft): Promise<boolean> => {
+    if (left.files.length !== right.files.length) return true;
+    const rightByInner = new Map(right.files.map((file) => [getSkillInnerRelativePath(file.relativePath), file]));
+    // Draft pairs run concurrently. Stop at the first mismatch within each pair.
+    for (const file of left.files) {
+      const other = rightByInner.get(getSkillInnerRelativePath(file.relativePath));
+      if (!other) return true;
+      const size = left.sizes.get(file.absolutePath);
+      if (size === undefined || size !== right.sizes.get(other.absolutePath)) return true;
+      if (!(await args.isSameFileContent(file.absolutePath, other.absolutePath, size, size))) return true;
+    }
+    return false;
   };
 
   const addTreeDuplicateWarnings = (drafts: Array<{ rootRelativePath: string; tool: ToolType; warnings: SkillAssetWarning[] }>): void => {
@@ -165,7 +162,7 @@ export function createDiagnosticsTools(args: CreateDiagnosticsArgs): {
         rootRelativePath,
         hasManifest: false,
         fileCount: 0,
-        totalBytes: 0,
+        sizes: new Map(),
         updatedAt: null,
         files: [],
         warnings: [],
@@ -203,7 +200,7 @@ export function createDiagnosticsTools(args: CreateDiagnosticsArgs): {
       const draft = drafts.get(`${detail.file.tool}:${detail.folder}`);
       if (!draft) continue;
       if (detail.stat?.isFile()) {
-        draft.totalBytes += detail.stat.size;
+        draft.sizes.set(detail.file.absolutePath, detail.stat.size);
         if (!draft.updatedAt || detail.stat.mtimeMs > Date.parse(draft.updatedAt)) {
           draft.updatedAt = detail.stat.mtime.toISOString();
         }
@@ -237,6 +234,7 @@ export function createDiagnosticsTools(args: CreateDiagnosticsArgs): {
       buildDrafts("central", input.centralSkills, input.centralMissingSkillFolders)
     ]);
     const recentCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const comparisons = new Map<Draft, boolean>();
     const resolveStatus = async (draft: Draft, counterpart: Draft | undefined): Promise<SkillAssetTreeMeta> => {
       if (counterpart?.updatedAt && draft.updatedAt && Date.parse(counterpart.updatedAt) > Date.parse(draft.updatedAt)) {
         draft.warnings.push({
@@ -253,7 +251,12 @@ export function createDiagnosticsTools(args: CreateDiagnosticsArgs): {
       }
       if (hasRisk) return { status: "risk", warnings, fileCount: draft.fileCount, updatedAt: draft.updatedAt };
       if (!counterpart || counterpart.missing) return { status: "new", warnings, fileCount: draft.fileCount, updatedAt: draft.updatedAt };
-      if (await assetDraftChanged(draft, counterpart)) return { status: "changed", warnings, fileCount: draft.fileCount, updatedAt: draft.updatedAt };
+      let changed = comparisons.get(counterpart);
+      if (changed === undefined) {
+        changed = await assetDraftChanged(draft, counterpart);
+        comparisons.set(draft, changed);
+      }
+      if (changed) return { status: "changed", warnings, fileCount: draft.fileCount, updatedAt: draft.updatedAt };
       if (draft.updatedAt && Date.parse(draft.updatedAt) >= recentCutoff) return { status: "recent", warnings, fileCount: draft.fileCount, updatedAt: draft.updatedAt };
       return { status: "same", warnings, fileCount: draft.fileCount, updatedAt: draft.updatedAt };
     };
@@ -285,42 +288,19 @@ export function createDiagnosticsTools(args: CreateDiagnosticsArgs): {
     return vscode.DiagnosticSeverity.Information;
   };
 
-  const resolveWorkspaceDiagnosticTarget = (
-    tool: ToolType,
-    rootRelativePath: string,
-    warning: SkillAssetWarning,
-    files: SkillFile[]
-  ): string | null => {
-    const candidates = [
-      warning.relativePath ? normalizeRel(warning.relativePath) : "",
-      `${rootRelativePath}/SKILL.md`,
-      files[0]?.relativePath ?? "",
-      rootRelativePath
-    ].filter(Boolean);
-    for (const relativePath of candidates) {
-      try {
-        const absolutePath = resolveSkillPath(args.state.workspacePath, tool, relativePath, "workspace");
-        if (existsSync(absolutePath)) return absolutePath;
-      } catch {
-        // Try next candidate.
-      }
-    }
-    return null;
-  };
-
   const updateSkillDiagnostics = (): DiagnosticCounts => {
     args.skillDiagnostics.clear();
     const counts: DiagnosticCounts = { total: 0, errors: 0, warnings: 0, infos: 0 };
     const byUri = new Map<string, vscode.Diagnostic[]>();
-    const filesByFolder = new Map<string, SkillFile[]>();
+    const firstByFolder = new Map<string, string>();
+    const paths = new Map<string, string>();
 
     for (const file of args.state.workspaceSkills) {
       const folder = getSkillFolderRelativePath(file.relativePath);
       if (!folder) continue;
       const key = `${file.tool}:${folder}`;
-      const bucket = filesByFolder.get(key) ?? [];
-      bucket.push(file);
-      filesByFolder.set(key, bucket);
+      if (!firstByFolder.has(key)) firstByFolder.set(key, file.absolutePath);
+      paths.set(`${file.tool}:${normalizeRel(file.relativePath)}`, file.absolutePath);
     }
 
     const addDiagnostic = (absolutePath: string, warning: SkillAssetWarning): void => {
@@ -341,10 +321,11 @@ export function createDiagnosticsTools(args: CreateDiagnosticsArgs): {
     for (const [key, meta] of args.state.workspaceAssetMeta.entries()) {
       const parsed = splitAssetMetaKey(key);
       if (!parsed) continue;
-      const files = filesByFolder.get(key) ?? [];
+      const fallback = paths.get(`${key}/SKILL.md`) ?? firstByFolder.get(key)
+        ?? path.join(getWritableSkillRoot(args.state.workspacePath, parsed.tool, "workspace"), parsed.rootRelativePath);
       for (const warning of meta.warnings) {
-        const target = resolveWorkspaceDiagnosticTarget(parsed.tool, parsed.rootRelativePath, warning, files);
-        if (target) addDiagnostic(target, warning);
+        const target = warning.relativePath ? paths.get(`${parsed.tool}:${normalizeRel(warning.relativePath)}`) : undefined;
+        addDiagnostic(target ?? fallback, warning);
       }
     }
 

@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
-import { resolveSkillPath } from "./skillPaths";
+import { resolveExistingSkillPath } from "./skillPaths";
 import { normalizeRel } from "./extensionSupport";
 import { collectNpxSkillLibraryDiagnosis, renderNpxSkillLibraryGuideMarkdown, type NpxSkillLibraryDiagnosis } from "./npxSkillLibraryDiagnostics";
 import type { GroupTreeNode, SelectionGroup, ToolType } from "./types";
@@ -166,13 +166,7 @@ async function deleteRow(args: Parameters<typeof createNpxSkillLibraryTools>[0],
   for (const target of group.targets) {
     const relativePath = skillFolderRelativePath(target.relativePath);
     if (!relativePath) continue;
-    const absolutePath = (() => {
-      try {
-        return resolveSkillPath(basePath, target.tool, relativePath, row.side);
-      } catch {
-        return null;
-      }
-    })();
+    const absolutePath = await resolveExistingSkillPath(basePath, target.tool, relativePath, row.side).catch(() => null);
     if (!absolutePath) continue;
     await fs.rm(absolutePath, { recursive: true, force: true }).catch(() => undefined);
   }

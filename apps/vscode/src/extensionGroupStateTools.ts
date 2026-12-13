@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import type { GroupTarget, SelectionGroup, SkillFile, SkillTreeNode, ToolType } from "./types";
 import type { TransferScopeHint } from "./extensionTransferManager";
 import { findMirroredGroupIndexes } from "./groupMirrorMatching";
+import { extractGroupId } from "./extensionSupport";
 
 type TreeSide = "workspace" | "central";
 
@@ -95,6 +96,11 @@ export function createExtensionGroupStateTools(args: {
     side: TreeSide,
     selectedGroup?: SelectionGroup,
     options?: { skipConfirm?: boolean; skipNotify?: boolean; skipRefresh?: boolean }
+  ) => Promise<{ copied: number; deleted: number; unchanged: number } | null>;
+  exportGroups: (
+    side: TreeSide,
+    selectedGroups: SelectionGroup[],
+    options?: { mode?: "withSkills" | "groupOnly" }
   ) => Promise<{ copied: number; deleted: number; unchanged: number } | null>;
   resolveGroup: (node?: unknown) => SelectionGroup | undefined;
   getSelectedNodes: (side: TreeSide) => SkillTreeNode[];
@@ -271,18 +277,6 @@ export function createExtensionGroupStateTools(args: {
       && groupMetaEqual(left.meta, right.meta);
 
   const resolveGroup = (node?: unknown): SelectionGroup | undefined => {
-    const extractGroupId = (value: unknown): string | null => {
-      if (!value || typeof value !== "object") return null;
-      const record = value as Record<string, unknown>;
-      if (record.kind === "group") {
-        if (typeof record.id === "string" && record.id.trim()) return record.id;
-        if (typeof record.groupId === "string" && record.groupId.trim()) return record.groupId;
-      }
-      if (record.node && typeof record.node === "object") {
-        return extractGroupId(record.node);
-      }
-      return null;
-    };
     const targetId = extractGroupId(node) ?? args.state.selectedGroupId;
     if (!targetId) return undefined;
     return args.state.groups.find((item) => item.id === targetId);
@@ -570,11 +564,113 @@ export function createExtensionGroupStateTools(args: {
     }
   };
 
+  const exportGroups = async (
+    side: TreeSide,
+    selectedGroups: SelectionGroup[],
+    options?: { mode?: "withSkills" | "groupOnly" }
+  ): Promise<{ copied: number; deleted: number; unchanged: number } | null> => {
+    try {
+      if (!args.state.workspacePath || !args.state.centralRepoPath) await args.refresh();
+      const unique = [...new Map(selectedGroups.map((group) => [group.id, group])).values()]
+        .filter((group) => group.side === side);
+      if (unique.length === 0) {
+        vscode.window.showWarningMessage(args.tr("Select one or more groups first."));
+        return null;
+      }
+
+      const mode = options?.mode ?? "withSkills";
+      const directionLabel = side === "workspace"
+        ? args.tr("Workspace → Central")
+        : args.tr("Central → Workspace");
+
+      if (mode === "groupOnly") {
+        const ok = await vscode.window.showWarningMessage(
+          args.tr("Create/update only the selected {0} group(s) on the opposite side? Skill files will not be copied.", String(unique.length)),
+          { modal: true },
+          args.tr("Continue")
+        );
+        if (ok !== args.tr("Continue")) return null;
+        let mirrored = 0;
+        for (const group of unique) {
+          if (await mirrorGroupToOtherSide(group, { requireExistingTargets: false })) mirrored += 1;
+        }
+        await args.refresh();
+        vscode.window.showInformationMessage(
+          args.tr("Selected group action complete: {0}/{1} changed", String(mirrored), String(unique.length))
+        );
+        return { copied: 0, deleted: 0, unchanged: 0 };
+      }
+
+      const files = getSideSkillFiles(side);
+      const ready: Array<{ group: SelectionGroup; selections: Array<{ tool: ToolType; relativePath: string }>; scopeHints: TransferScopeHint[] }> = [];
+      let skippedCount = 0;
+      for (const group of unique) {
+        const selections = args.targetsToSelections(files, group.targets);
+        if (selections.length === 0) {
+          skippedCount += 1;
+          continue;
+        }
+        ready.push({
+          group,
+          selections,
+          scopeHints: group.targets.map((target) => ({ ...target }))
+        });
+      }
+      if (skippedCount > 0) {
+        vscode.window.showWarningMessage(args.tr("Skipped {0} group(s) with no available skill files.", String(skippedCount)));
+      }
+      if (ready.length === 0) return null;
+
+      const mergedSelections = args.uniqueSelections(ready.flatMap((item) => item.selections));
+      const scopeHints = ready.flatMap((item) => item.scopeHints);
+      const skillFolderCount = new Set(scopeHints.map((hint) => `${hint.tool}:${hint.relativePath}`)).size;
+      const ok = await vscode.window.showWarningMessage(
+        args.tr("Apply {0} selected groups ({1} skill folders) via {2}?", String(ready.length), String(skillFolderCount), String(directionLabel)),
+        { modal: true },
+        args.tr("Continue")
+      );
+      if (ok !== args.tr("Continue")) return null;
+
+      const result = await args.transferSelections(side, mergedSelections, {
+        groupContext: {
+          id: `__batch__${ready.map((item) => item.group.id).join(",")}`,
+          name: args.tr("{0} selected groups", String(ready.length)),
+          side
+        },
+        scopeHints
+      });
+      if (result.copied + result.deleted + result.unchanged + result.failed === 0) {
+        return { copied: 0, deleted: 0, unchanged: 0 };
+      }
+
+      if (result.copied + result.deleted > 0) {
+        await args.refresh();
+      }
+      const canTrustUnrefreshedTransfer = result.copied + result.deleted > 0 && result.failed === 0;
+      let mirroredCount = 0;
+      for (const item of ready) {
+        if (await mirrorGroupToOtherSide(item.group, { requireExistingTargets: !canTrustUnrefreshedTransfer })) {
+          mirroredCount += 1;
+        }
+      }
+      await args.refresh();
+      const groupSuffix = mirroredCount > 0 ? args.tr(" · opposite panel group updated") : "";
+      vscode.window.showInformationMessage(
+        args.tr("Applied {0} selected groups: copied {1} · deleted {2} · unchanged {3}{4}", String(ready.length), String(result.copied), String(result.deleted), String(result.unchanged), String(groupSuffix))
+      );
+      return { copied: result.copied, deleted: result.deleted, unchanged: result.unchanged };
+    } catch (error) {
+      await args.handleError(error);
+      return null;
+    }
+  };
+
   return {
     createGroupFromSelection,
     resolveGroupingNodes,
     addSelectionToExistingGroup,
     exportGroup,
+    exportGroups,
     resolveGroup,
     getSelectedNodes,
     persistGroups,

@@ -89,7 +89,7 @@ export function renderComparedTransferExplorerHtml(
     .result-meta { font-size: 12px; color: var(--vscode-descriptionForeground); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; min-height: 18px; }
     .status-tabs { display: grid; grid-template-columns: repeat(4, minmax(104px, 1fr)); gap: 5px; min-width: 0; }
     .status-filter { min-width: 0; padding: 5px 7px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; text-align: left; background: color-mix(in oklab, var(--vscode-editor-background) 94%, var(--vscode-editor-foreground) 6%); }
-    .status-filter.active { background: color-mix(in oklab, var(--vscode-button-background, var(--vscode-editor-background)) 16%, var(--vscode-editor-background) 84%); box-shadow: inset 0 0 0 1px rgba(96,165,250,.25); }
+    .status-filter.active { background: color-mix(in oklab, var(--vscode-button-background, var(--vscode-editor-background)) 16%, var(--vscode-editor-background) 84%); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--sb-accent) 40%, transparent); }
     .status-filter-name { min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .status-filter-counts { display: flex; align-items: center; gap: 5px; justify-content: flex-end; min-width: 0; }
     .status-count { min-width: 24px; border: 1px solid var(--vscode-panel-border); border-radius: 999px; padding: 0 6px; font-size: 12px; font-weight: 800; text-align: center; color: var(--vscode-foreground); background: var(--vscode-editor-background); }

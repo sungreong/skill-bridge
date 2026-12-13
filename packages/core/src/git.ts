@@ -49,7 +49,7 @@ export async function syncCentralRepo(req: SyncCentralRepoRequest): Promise<Sync
   await runGit(req.centralRepoPath, ["commit", "-m", req.commitMessage]);
   const commitHash = (await runGit(req.centralRepoPath, ["rev-parse", "HEAD"])).trim();
 
-  if (req.push === false) {
+  if (req.push !== true) {
     return { changedFiles, commitHash, pushed: false, message: "로컬 commit만 완료했습니다." };
   }
 
@@ -89,10 +89,14 @@ export async function getGitDiagnostics(centralRepoPath: string): Promise<GitDia
     };
   }
 
-  const branch = (await runGit(centralRepoPath, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
-  const upstream = (await runGitAllowFail(centralRepoPath, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])).trim() || null;
-  const changedFiles = await listGitChangedFiles(centralRepoPath);
-  const remotes = await listGitRemotesShared(centralRepoPath, runGit);
+  const [head, tracking, changedFiles, remotes] = await Promise.all([
+    runGit(centralRepoPath, ["branch", "--show-current"]),
+    runGitAllowFail(centralRepoPath, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]),
+    listGitChangedFiles(centralRepoPath),
+    listGitRemotesShared(centralRepoPath, runGit)
+  ]);
+  const branch = head.trim() || "HEAD";
+  const upstream = tracking.trim() || null;
   const origin = remotes.find((item) => item.name === "origin");
 
   return {
@@ -122,12 +126,17 @@ export async function testGitRemote(centralRepoPath: string, remote = "origin"):
 }
 
 async function listGitChangedFiles(repoPath: string): Promise<string[]> {
-  const out = await runGit(repoPath, ["status", "--porcelain"]);
-  return out
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => line.slice(3));
+  // Porcelain -z keeps whitespace and Unicode intact. Renames put the destination first.
+  const out = await runGit(repoPath, ["status", "--porcelain=v1", "-z"]);
+  const records = out.split("\0");
+  const files: string[] = [];
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (!record) continue;
+    files.push(record.slice(3));
+    if (/[RC]/.test(record.slice(0, 2))) index++;
+  }
+  return files;
 }
 
 async function ensureGitRepo(repoPath: string): Promise<void> {
@@ -137,11 +146,18 @@ async function ensureGitRepo(repoPath: string): Promise<void> {
 }
 
 async function runGit(cwd: string, args: string[]): Promise<string> {
-  const { stdout, stderr } = await execFileAsync("git", args, { cwd });
-  if (stderr && stderr.toLowerCase().includes("fatal")) {
-    throw new Error(stderr.trim());
+  try {
+    const { stdout } = await execFileAsync("git", args, { cwd, maxBuffer: 16 * 1024 * 1024 });
+    return stdout;
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    const stdout = "stdout" in error ? String(error.stdout) : "";
+    const stderr = "stderr" in error ? String(error.stderr) : "";
+    const details = [error.message, stdout, stderr].filter((text, i, parts) =>
+      text && !parts.slice(0, i).some((previous) => previous.includes(text))
+    );
+    throw new Error("Git 명령 실행 실패\n" + details.join("\n"), { cause: error });
   }
-  return stdout;
 }
 
 async function runGitAllowFail(cwd: string, args: string[]): Promise<string> {

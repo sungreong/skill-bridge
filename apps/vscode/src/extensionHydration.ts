@@ -1,4 +1,4 @@
-import { promises as fs } from "node:fs";
+import { replaceSkillFolder } from "./vendor/core";
 import path from "node:path";
 import * as vscode from "vscode";
 import type {
@@ -26,9 +26,8 @@ type HydrationDeps = {
   getWizardAssetPicks: (side: TreeSide) => WizardAssetPick[];
   statusLabelForWizard: (status: WizardAssetPick["status"]) => string;
   getWritableSkillRoot: (basePath: string, tool: ToolType, mode: TreeSide) => string;
-  getSkillRoot: (basePath: string, tool: ToolType, mode: TreeSide) => string;
+  getSkillRoot: (basePath: string, tool: ToolType, mode: TreeSide, relativePath?: string) => Promise<string>;
   exists: (targetPath: string) => Promise<boolean>;
-  copyNode: (sourcePath: string, destinationPath: string) => Promise<void>;
   targetExistsInFiles: (target: GroupTarget, files: SkillFile[]) => boolean;
   targetsToSelections: (files: SkillFile[], targets: GroupTarget[]) => Array<{ tool: ToolType; relativePath: string }>;
   transferSelections: (
@@ -211,7 +210,7 @@ export function createHydrationTools(deps: HydrationDeps): {
       );
       if (!targetPick) return;
 
-      const sourceRoot = deps.getSkillRoot(deps.centralRepoPath(), sourcePick.value.tool, "central");
+      const sourceRoot = await deps.getSkillRoot(deps.centralRepoPath(), sourcePick.value.tool, "central", sourcePick.value.rootRelativePath);
       const sourceAbs = path.join(sourceRoot, sourcePick.value.rootRelativePath);
       if (!(await deps.exists(path.join(sourceAbs, "SKILL.md")))) {
         vscode.window.showErrorMessage(deps.tr("Central skill is missing SKILL.md: {0}/{1}", String(sourcePick.value.tool), String(sourcePick.value.rootRelativePath)));
@@ -236,12 +235,10 @@ export function createHydrationTools(deps: HydrationDeps): {
           deps.tr("Update")
         );
         if (ok !== deps.tr("Update")) return;
-        await Promise.all(existingTargets.map((info) => fs.rm(info.targetAbs, { recursive: true, force: true })));
       }
 
       for (const info of targetInfos) {
-        await fs.mkdir(path.dirname(info.targetAbs), { recursive: true });
-        await deps.copyNode(sourceAbs, info.targetAbs);
+        await replaceSkillFolder(sourceAbs, info.targetAbs, deps.workspacePath(), info.targetExists);
       }
       const targets: GroupTarget[] = targetInfos.map((info) => ({
         kind: "folder",
@@ -315,12 +312,10 @@ export function createHydrationTools(deps: HydrationDeps): {
           deps.tr("Update")
         );
         if (ok !== deps.tr("Update")) return;
-        await Promise.all(existingTargets.map((info) => fs.rm(info.targetAbs, { recursive: true, force: true })));
       }
 
       for (const info of targetInfos) {
-        await fs.mkdir(path.dirname(info.targetAbs), { recursive: true });
-        await deps.copyNode(sourceAbs, info.targetAbs);
+        await replaceSkillFolder(sourceAbs, info.targetAbs, deps.workspacePath(), info.targetExists);
       }
       await deps.upsertHydratedWorkspaceGroup(
         "Install: skill-manager",

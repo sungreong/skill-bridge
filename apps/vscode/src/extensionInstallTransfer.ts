@@ -2,7 +2,7 @@ import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import path from "node:path";
 import * as vscode from "vscode";
-import { copyNode } from "./extensionSupport";
+import { assertContainedPath, replaceSkillFolder } from "./vendor/core";
 import {
   buildGroupTargetsFromNames,
   collectSkillFolderSyncTargets,
@@ -336,7 +336,7 @@ export function createInstallTransferTools(args: {
       const targetNames = stagedNames.length > 0 ? stagedNames : installedNames.length > 0 ? installedNames : presetNames;
       const copiedTools: ToolType[] = [];
       for (const target of targetSkillRoots) {
-        const copied = await copyStagedSkillsToTarget(stagingDir, target.skillRoot, targetNames, target.tool, !preset?.skipCommandConfirm, args.tr);
+        const copied = await copyStagedSkillsToTarget(stagingDir, sideBasePath, target.skillRoot, targetNames, target.tool, !preset?.skipCommandConfirm, args.tr);
         if (!copied) {
           await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
           return false;
@@ -548,6 +548,7 @@ async function listStagedSkillNames(stagingDir: string, preferredTool: ToolType)
 
 async function copyStagedSkillsToTarget(
   stagingDir: string,
+  sideBasePath: string,
   targetSkillRoot: string,
   targetNames: string[],
   preferredTool: ToolType,
@@ -558,13 +559,15 @@ async function copyStagedSkillsToTarget(
   const stagedByName = new Map(stagedFolders.map((folder) => [folder.name, folder.sourcePath]));
   const names = targetNames.length > 0 ? targetNames : stagedFolders.map((folder) => folder.name);
   const existing: string[] = [];
-  const copyPairs: Array<{ source: string; target: string }> = [];
+  const copyPairs: Array<{ source: string; target: string; overwrite: boolean }> = [];
   for (const name of names) {
     const source = stagedByName.get(name);
     if (!source) continue;
     const target = path.join(targetSkillRoot, name);
-    if (await existsPath(target)) existing.push(name);
-    copyPairs.push({ source, target });
+    await Promise.all([assertContainedPath(stagingDir, source), assertContainedPath(sideBasePath, target)]);
+    const overwrite = await existsPath(target);
+    if (overwrite) existing.push(name);
+    copyPairs.push({ source, target, overwrite });
   }
   if (copyPairs.length === 0) {
     vscode.window.showWarningMessage(tr("Install completed, but no staged skill folders were found."));
@@ -578,10 +581,8 @@ async function copyStagedSkillsToTarget(
     );
     if (ok !== tr("Replace")) return false;
   }
-  await fs.mkdir(targetSkillRoot, { recursive: true });
   for (const pair of copyPairs) {
-    await fs.rm(pair.target, { recursive: true, force: true });
-    await copyNode(pair.source, pair.target);
+    await replaceSkillFolder(pair.source, pair.target, sideBasePath, pair.overwrite);
   }
   return true;
 }

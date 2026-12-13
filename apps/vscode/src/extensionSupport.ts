@@ -1,10 +1,11 @@
 import { promises as fs } from "node:fs";
+import { copyDirectory } from "./vendor/core";
 import type { Dirent } from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
-import { ALL_AGENTS, type GroupTarget, type InstructionFile, type ProjectPreset, type SelectionGroup, type SkillAssetTreeMeta, type SkillAssetWarning, type SkillFile, type SkillSelection, type SkillTreeFilterMode, type SkillTreeNode, type ToolType } from "./types";
+import { ALL_AGENTS, type GroupTarget, type InstructionFile, type SelectionGroup, type SkillAssetTreeMeta, type SkillAssetWarning, type SkillFile, type SkillSelection, type SkillTreeFilterMode, type SkillTreeNode, type ToolType } from "./types";
 import { formatHostPathIssue, resolveHostPath } from "./centralPath";
-import { INSTRUCTION_ROOT, INSTRUCTION_RULE_DIRS, NESTED_INSTRUCTION_FILES, resolveSkillPath, ROOT_INSTRUCTION_FILES } from "./skillPaths";
+import { INSTRUCTION_ROOT, INSTRUCTION_RULE_DIRS, NESTED_INSTRUCTION_FILES, resolveExistingSkillPath, ROOT_INSTRUCTION_FILES } from "./skillPaths";
 import {
   GROUP_MARKDOWN_FILE,
   GROUP_STORE_FILE,
@@ -262,7 +263,10 @@ export function isWithinPath(basePath: string, target: string): boolean {
 
 export function isManagedSkillPath(value: string): boolean {
   const normalized = normalizeRel(value).toLowerCase();
-  return normalized === "skills" || normalized.startsWith("skills/");
+  return !path.win32.isAbsolute(value) && !path.posix.isAbsolute(value)
+    && !normalized.includes(":") && !normalized.includes("\0")
+    && !normalized.split("/").some((part) => part === ".." || part === "." || !part)
+    && (normalized === "skills" || normalized.startsWith("skills/"));
 }
 
 export function hasParentPathSegment(value: string): boolean {
@@ -293,6 +297,19 @@ export function containsWorkspaceSpecificPath(text: string): boolean {
 
 export function isToolType(value: string): value is ToolType {
   return (ALL_AGENTS as string[]).includes(value);
+}
+
+export function extractGroupId(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.groupId === "string" && record.groupId.trim()) return record.groupId.trim();
+  if ((record.kind === "group" || record.kind === "skillGroup") && typeof record.id === "string" && record.id.trim()) {
+    return record.id.trim();
+  }
+  if (record.node && typeof record.node === "object") {
+    return extractGroupId(record.node);
+  }
+  return null;
 }
 
 export function unwrapSkillNode(input: unknown): SkillTreeNode | undefined {
@@ -377,19 +394,7 @@ export async function mapWithConcurrency<T, R>(
 export async function copyNode(from: string, to: string): Promise<void> {
   const stat = await fs.stat(from);
   if (stat.isDirectory()) {
-    await fs.mkdir(to, { recursive: true });
-    const entries = await fs.readdir(from, { withFileTypes: true });
-    await mapWithConcurrency(entries, 12, async (entry) => {
-      const src = path.join(from, entry.name);
-      const dst = path.join(to, entry.name);
-      const childStat = await fs.stat(src).catch(() => null);
-      if (!childStat) return;
-      if (childStat.isDirectory()) {
-        await copyNode(src, dst);
-      } else if (childStat.isFile()) {
-        await fs.copyFile(src, dst);
-      }
-    });
+    await copyDirectory(from, to);
     return;
   }
   await fs.mkdir(path.dirname(to), { recursive: true });
@@ -415,7 +420,7 @@ export async function openNodeIfFile(basePath: string, node: SkillTreeNode, mode
   try {
     const absolutePath = node.kind === "instructionFile"
       ? node.absolutePath
-      : resolveSkillPath(basePath, node.tool, node.relativePath, mode);
+      : await resolveExistingSkillPath(basePath, node.tool, node.relativePath, mode);
     if (!absolutePath) return;
     const uri = createFileUriFromAbsolutePath(absolutePath);
     const doc = await vscode.workspace.openTextDocument(uri);
@@ -438,8 +443,6 @@ export function applyTabFilter(
     centralAssetMeta: Map<string, SkillAssetTreeMeta>;
     treeFilter: SkillTreeFilterMode;
     groups: SelectionGroup[];
-    centralProjectPresets: ProjectPreset[];
-    selectedGroupId: string | null;
   },
   workspaceProvider: SkillTreeProvider,
   centralProvider: SkillTreeProvider
@@ -451,8 +454,6 @@ export function applyTabFilter(
     groups: state.groups,
     instructions: state.workspaceInstructions,
     missingSkillFolders: state.workspaceMissingSkillFolders,
-    projectPresets: [],
-    selectedGroupId: state.selectedGroupId,
     skills: state.workspaceSkills
   });
   centralProvider.updateState({
@@ -462,8 +463,6 @@ export function applyTabFilter(
     groups: state.groups,
     instructions: state.centralInstructions,
     missingSkillFolders: state.centralMissingSkillFolders,
-    projectPresets: state.centralProjectPresets,
-    selectedGroupId: state.selectedGroupId,
     skills: state.centralSkills
   });
 }

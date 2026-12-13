@@ -1,6 +1,8 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { assertContainedPath } from "./fileSafety";
+export { assertContainedPath, isSameFileContent, replaceSkillFolder } from "./fileSafety";
 import { createPatch, diffLines } from "diff";
 import {
   GLOBAL_IGNORED_DIR_NAMES,
@@ -8,7 +10,6 @@ import {
   INSTRUCTION_RULE_DIRS,
   NESTED_INSTRUCTION_FILES,
   ROOT_INSTRUCTION_FILES,
-  SENSITIVE_RULES,
   SUPPORTED_INSTRUCTION_TARGETS,
   TOOL_PATHS,
 } from "./constants";
@@ -31,7 +32,6 @@ import {
   readIfExists,
   resolveInstructionPath,
   resolveSkillPath,
-  toSkillFolderRelativePath,
 } from "./shared";
 import type {
   DiffResult,
@@ -44,9 +44,6 @@ import type {
   InstructionTransferRequest,
   InstructionUpdateCandidate,
   PromoteRequest,
-  SensitiveWarning,
-  SkillAsset,
-  SkillAssetInventory,
   SkillAssetWarning,
   SkillFile,
   SkillNodeType,
@@ -58,6 +55,8 @@ import type {
   WorkspaceInspection,
 } from "./types";
 
+import { containsWorkspaceSpecificPath, dedupeAssetWarnings, scanSensitiveContent } from "./skillAssets";
+export { buildSkillAssetInventory, listCentralSkillAssets, listWorkspaceSkillAssets, scanSensitiveContent } from "./skillAssets";
 export { getConfigPath, loadConfig, saveConfig } from "./config";
 export { checkCentralRepo, getGitDiagnostics, initializeCentralRepo, syncCentralRepo, testGitRemote } from "./git";
 export { collectFiles, copyDirectory, isEditableTextFile } from "./shared";
@@ -79,6 +78,7 @@ export async function inspectWorkspace(workspacePath: string): Promise<Workspace
 
     if (exists) {
       const files = await collectFiles(dir, {
+        containmentRoot: workspacePath,
         skipDirNames: isGlobalWorkspace ? GLOBAL_IGNORED_DIR_NAMES : undefined
       });
       const valid = collectValidSkillFiles(files);
@@ -102,7 +102,7 @@ export async function listCentralSkills(centralRepoPath: string): Promise<SkillF
   for (const tool of Object.keys(TOOL_PATHS) as ToolType[]) {
     const dir = path.join(centralRepoPath, TOOL_PATHS[tool].central);
     if (!(await existsPath(dir))) continue;
-    const files = await collectFiles(dir);
+    const files = await collectFiles(dir, { containmentRoot: centralRepoPath });
     const valid = collectValidSkillFiles(files);
     for (const relativePath of valid.validFiles) {
       output.push({ tool, relativePath, absolutePath: path.join(dir, relativePath) });
@@ -111,248 +111,6 @@ export async function listCentralSkills(centralRepoPath: string): Promise<SkillF
 
   output.sort((a, b) => a.tool.localeCompare(b.tool) || a.relativePath.localeCompare(b.relativePath));
   return output;
-}
-
-export async function listWorkspaceSkillAssets(workspacePath: string): Promise<SkillAsset[]> {
-  return collectSkillAssets(workspacePath, "workspace");
-}
-
-export async function listCentralSkillAssets(centralRepoPath: string): Promise<SkillAsset[]> {
-  return collectSkillAssets(centralRepoPath, "central");
-}
-
-export async function buildSkillAssetInventory(workspacePath: string, centralRepoPath: string): Promise<SkillAssetInventory> {
-  const [workspace, central] = await Promise.all([
-    listWorkspaceSkillAssets(workspacePath),
-    listCentralSkillAssets(centralRepoPath)
-  ]);
-  addCrossInventoryWarnings(workspace, central);
-  return { workspace, central };
-}
-
-async function collectSkillAssets(basePath: string, source: SkillSource): Promise<SkillAsset[]> {
-  const assets: SkillAsset[] = [];
-  const isGlobalWorkspace = source === "workspace" && path.resolve(basePath) === path.resolve(os.homedir());
-
-  for (const tool of Object.keys(TOOL_PATHS) as ToolType[]) {
-    const rootName = source === "workspace" ? TOOL_PATHS[tool].workspace : TOOL_PATHS[tool].central;
-    const root = path.join(basePath, rootName);
-    if (!(await existsPath(root))) continue;
-
-    const files = await collectFiles(root, {
-      skipDirNames: isGlobalWorkspace ? GLOBAL_IGNORED_DIR_NAMES : undefined
-    });
-    const byFolder = new Map<string, string[]>();
-    for (const relativePath of files) {
-      const folder = toSkillFolderRelativePath(relativePath);
-      if (!folder) continue;
-      const bucket = byFolder.get(folder) ?? [];
-      bucket.push(normalizeRelativePath(relativePath));
-      byFolder.set(folder, bucket);
-    }
-
-    for (const [folder, folderFiles] of byFolder.entries()) {
-      assets.push(await buildSkillAsset(basePath, source, tool, folder, folderFiles));
-    }
-  }
-
-  addDuplicateNameWarnings(assets);
-  return assets.sort((a, b) => (
-    a.tool.localeCompare(b.tool) || a.rootRelativePath.localeCompare(b.rootRelativePath)
-  ));
-}
-
-async function buildSkillAsset(
-  basePath: string,
-  source: SkillSource,
-  tool: ToolType,
-  rootRelativePath: string,
-  relativePaths: string[]
-): Promise<SkillAsset> {
-  let totalBytes = 0;
-  let latestMtime = 0;
-  const files: SkillFile[] = [];
-  const warnings: SkillAssetWarning[] = [];
-  const sorted = [...relativePaths].sort((a, b) => a.localeCompare(b));
-  const hasManifest = sorted.some((rel) => normalizeRelativePath(rel).toLowerCase() === `${rootRelativePath.toLowerCase()}/skill.md`);
-
-  if (!hasManifest) {
-    warnings.push({
-      code: "missing-skill-md",
-      severity: "danger",
-      message: "SKILL.md가 없어 Skill Bridge 전송 대상에서 제외될 수 있습니다.",
-      relativePath: rootRelativePath
-    });
-  }
-
-  for (const relativePath of sorted) {
-    const absolutePath = resolveSkillPath(basePath, tool, relativePath, source);
-    const stat = await fs.stat(absolutePath).catch(() => null);
-    if (!stat?.isFile()) continue;
-    totalBytes += stat.size;
-    latestMtime = Math.max(latestMtime, stat.mtimeMs);
-    files.push({ tool, relativePath, absolutePath });
-    warnings.push(...await analyzeSkillAssetFile(absolutePath, relativePath, rootRelativePath, sorted));
-  }
-
-  return {
-    source,
-    tool,
-    skillName: rootRelativePath.split("/")[1] ?? rootRelativePath,
-    rootRelativePath,
-    hasManifest,
-    fileCount: files.length,
-    totalBytes,
-    updatedAt: latestMtime > 0 ? new Date(latestMtime).toISOString() : null,
-    files,
-    warnings: dedupeAssetWarnings(warnings)
-  };
-}
-
-async function analyzeSkillAssetFile(
-  absolutePath: string,
-  relativePath: string,
-  rootRelativePath: string,
-  allRelativePaths: string[]
-): Promise<SkillAssetWarning[]> {
-  const warnings: SkillAssetWarning[] = [];
-  const normalized = normalizeRelativePath(relativePath);
-  const ext = path.extname(normalized).toLowerCase();
-
-  if (isScriptLikePath(normalized)) {
-    warnings.push({
-      code: "script-file",
-      severity: "warning",
-      message: "실행 스크립트가 포함되어 전송 전 의도 확인이 필요합니다.",
-      relativePath: normalized
-    });
-  }
-
-  if (!isEditableTextFile(normalized)) return warnings;
-
-  const text = await readIfExists(absolutePath);
-  if (text === undefined) return warnings;
-
-  if (scanSensitiveContent(text).length > 0) {
-    warnings.push({
-      code: "sensitive-content",
-      severity: "danger",
-      message: "민감정보로 보일 수 있는 문자열이 포함되어 있습니다.",
-      relativePath: normalized
-    });
-  }
-  if (containsWorkspaceSpecificPath(text)) {
-    warnings.push({
-      code: "workspace-specific-path",
-      severity: "warning",
-      message: "로컬 절대경로로 보이는 문자열이 포함되어 다른 workspace에서 깨질 수 있습니다.",
-      relativePath: normalized
-    });
-  }
-  if (ext === ".md") {
-    warnings.push(...findBrokenMarkdownReferenceWarnings(text, normalized, rootRelativePath, allRelativePaths));
-  }
-
-  return warnings;
-}
-
-function findBrokenMarkdownReferenceWarnings(
-  text: string,
-  fileRelativePath: string,
-  rootRelativePath: string,
-  allRelativePaths: string[]
-): SkillAssetWarning[] {
-  const warnings: SkillAssetWarning[] = [];
-  const known = new Set(allRelativePaths.map((item) => normalizeRelativePath(item).toLowerCase()));
-  const parent = path.posix.dirname(fileRelativePath);
-  const regex = /\[[^\]]+\]\(([^)]+)\)/g;
-  let match = regex.exec(text);
-  while (match) {
-    const raw = (match[1] ?? "").trim().replace(/^['"]|['"]$/g, "");
-    const target = raw.split("#")[0]?.trim() ?? "";
-    if (target && !/^(https?:|mailto:|#|data:)/i.test(target) && !target.includes("://")) {
-      const normalizedTarget = normalizeRelativePath(path.posix.normalize(path.posix.join(parent, target)));
-      if (normalizedTarget.startsWith(`${rootRelativePath}/`) && !known.has(normalizedTarget.toLowerCase())) {
-        warnings.push({
-          code: "broken-reference",
-          severity: "warning",
-          message: `상대 링크 대상이 스킬 폴더 안에 없습니다: ${target}`,
-          relativePath: fileRelativePath
-        });
-      }
-    }
-    match = regex.exec(text);
-  }
-  return warnings;
-}
-
-function addDuplicateNameWarnings(assets: SkillAsset[]): void {
-  const byName = new Map<string, SkillAsset[]>();
-  for (const asset of assets) {
-    const key = asset.skillName.toLowerCase();
-    const bucket = byName.get(key) ?? [];
-    bucket.push(asset);
-    byName.set(key, bucket);
-  }
-  for (const bucket of byName.values()) {
-    const tools = [...new Set(bucket.map((asset) => asset.tool))];
-    if (tools.length < 2) continue;
-    for (const asset of bucket) {
-      asset.warnings = dedupeAssetWarnings([
-        ...asset.warnings,
-        {
-          code: "duplicate-name",
-          severity: "info",
-          message: `같은 이름의 스킬이 여러 에이전트에 있습니다: ${tools.join(", ")}`,
-          relativePath: asset.rootRelativePath
-        }
-      ]);
-    }
-  }
-}
-
-function addCrossInventoryWarnings(workspace: SkillAsset[], central: SkillAsset[]): void {
-  const centralByKey = new Map(central.map((asset) => [`${asset.tool}:${asset.rootRelativePath}`, asset] as const));
-  const workspaceByKey = new Map(workspace.map((asset) => [`${asset.tool}:${asset.rootRelativePath}`, asset] as const));
-  for (const asset of workspace) {
-    addTargetNewerWarning(asset, centralByKey.get(`${asset.tool}:${asset.rootRelativePath}`), "central");
-  }
-  for (const asset of central) {
-    addTargetNewerWarning(asset, workspaceByKey.get(`${asset.tool}:${asset.rootRelativePath}`), "workspace");
-  }
-}
-
-function addTargetNewerWarning(asset: SkillAsset, counterpart: SkillAsset | undefined, counterpartLabel: SkillSource): void {
-  if (!asset.updatedAt || !counterpart?.updatedAt) return;
-  const assetTime = Date.parse(asset.updatedAt);
-  const counterpartTime = Date.parse(counterpart.updatedAt);
-  if (!Number.isFinite(assetTime) || !Number.isFinite(counterpartTime)) return;
-  if (counterpartTime <= assetTime) return;
-  asset.warnings = dedupeAssetWarnings([
-    ...asset.warnings,
-    {
-      code: "target-newer",
-      severity: "warning",
-      message: `반대편 ${counterpartLabel} 스킬이 더 최신입니다.`,
-      relativePath: asset.rootRelativePath
-    }
-  ]);
-}
-
-function dedupeAssetWarnings(warnings: SkillAssetWarning[]): SkillAssetWarning[] {
-  const unique = new Map<string, SkillAssetWarning>();
-  for (const warning of warnings) {
-    unique.set(`${warning.code}:${warning.relativePath ?? ""}:${warning.message}`, warning);
-  }
-  return [...unique.values()];
-}
-
-function isScriptLikePath(relativePath: string): boolean {
-  return /\.(ps1|bat|cmd|sh|bash|zsh|fish|js|mjs|cjs|ts|tsx|py|rb|pl)$/i.test(relativePath);
-}
-
-function containsWorkspaceSpecificPath(text: string): boolean {
-  return /(?:[A-Za-z]:[\\/][^ \n\r\t]+|\/(?:Users|home|Volumes)\/[^ \n\r\t]+)/.test(text);
 }
 
 export async function buildInstructionInventory(
@@ -387,7 +145,7 @@ export async function listCentralInstructionFiles(centralRepoPath: string, profi
   const profileRoot = path.join(centralRepoPath, INSTRUCTION_ROOT, normalizedProfile);
   if (!(await existsPath(profileRoot))) return [];
 
-  const relativePaths = (await collectFiles(profileRoot))
+  const relativePaths = (await collectFiles(profileRoot, { containmentRoot: centralRepoPath }))
     .map(normalizeInstructionRelativePath)
     .filter(isManagedInstructionRelativePath);
   const files = await Promise.all(
@@ -409,8 +167,8 @@ export async function compareInstruction(
 
   const workspaceFile = resolveInstructionPath(workspacePath, "workspace", normalizedProfile, normalizedRelativePath);
   const centralFile = resolveInstructionPath(centralRepoPath, "central", normalizedProfile, normalizedRelativePath);
-  const workspaceText = await readIfExists(workspaceFile);
-  const centralText = await readIfExists(centralFile);
+  await Promise.all([assertContainedPath(workspacePath, workspaceFile), assertContainedPath(centralRepoPath, centralFile)]);
+  const [workspaceText, centralText] = await Promise.all([readIfExists(workspaceFile), readIfExists(centralFile)]);
 
   if (mode === "promote") {
     if (workspaceText === undefined) throw new Error(`Workspace instruction 파일을 찾을 수 없습니다: ${normalizedRelativePath}`);
@@ -465,15 +223,6 @@ export async function buildDiff(oldText: string, newText: string, label = "skill
   };
 }
 
-export function scanSensitiveContent(text: string): SensitiveWarning[] {
-  const warnings: SensitiveWarning[] = [];
-  for (const rule of SENSITIVE_RULES) {
-    rule.regex.lastIndex = 0;
-    if (rule.regex.test(text)) warnings.push({ rule: rule.rule, description: rule.description });
-  }
-  return warnings;
-}
-
 export async function compareSkill(
   workspacePath: string,
   centralRepoPath: string,
@@ -492,8 +241,8 @@ export async function compareSkill(
   const workspaceFile = resolveSkillPath(workspacePath, tool, relativePath, "workspace");
   const centralFile = resolveSkillPath(centralRepoPath, tool, relativePath, "central");
 
-  const workspaceText = await readIfExists(workspaceFile);
-  const centralText = await readIfExists(centralFile);
+  await Promise.all([assertContainedPath(workspacePath, workspaceFile), assertContainedPath(centralRepoPath, centralFile)]);
+  const [workspaceText, centralText] = await Promise.all([readIfExists(workspaceFile), readIfExists(centralFile)]);
 
   if (mode === "promote") {
     return buildDiff(centralText ?? "", workspaceText ?? "", `${tool}/${relativePath}`);
@@ -512,8 +261,7 @@ export async function importSkills(req: ImportRequest): Promise<{ changedFiles: 
 }
 
 export async function findUpdateCandidates(workspacePath: string, centralRepoPath: string): Promise<UpdateCandidate[]> {
-  const workspace = await inspectWorkspace(workspacePath);
-  const central = await listCentralSkills(centralRepoPath);
+  const [workspace, central] = await Promise.all([inspectWorkspace(workspacePath), listCentralSkills(centralRepoPath)]);
   const workspaceKeyed = new Set(workspace.workspaceSkills.map((f) => `${f.tool}:${f.relativePath}`));
 
   const candidates: UpdateCandidate[] = [];
@@ -537,8 +285,7 @@ export async function applyUpdates(
 }
 
 export async function compareWorkspaceCentralOverview(workspacePath: string, centralRepoPath: string): Promise<WorkspaceCentralOverview> {
-  const workspace = await inspectWorkspace(workspacePath);
-  const central = await listCentralSkills(centralRepoPath);
+  const [workspace, central] = await Promise.all([inspectWorkspace(workspacePath), listCentralSkills(centralRepoPath)]);
 
   const workspaceKeys = new Set(workspace.workspaceSkills.map((f) => `${f.tool}:${f.relativePath}`));
   const centralKeys = new Set(central.map((f) => `${f.tool}:${f.relativePath}`));
@@ -556,8 +303,7 @@ export async function compareWorkspaceCentralOverview(workspacePath: string, cen
     const relativePath = rest.join(":");
     const workspaceFile = resolveSkillPath(workspacePath, tool, relativePath, "workspace");
     const centralFile = resolveSkillPath(centralRepoPath, tool, relativePath, "central");
-    const workspaceText = await readIfExists(workspaceFile);
-    const centralText = await readIfExists(centralFile);
+    const [workspaceText, centralText] = await Promise.all([readIfExists(workspaceFile), readIfExists(centralFile)]);
 
     if (workspaceText === undefined && centralText === undefined) {
       continue;
@@ -599,18 +345,18 @@ export async function compareWorkspaceCentralOverview(workspacePath: string, cen
 
     const ws = workspaceText ?? "";
     const ce = centralText ?? "";
-    const lines = diffLines(ce, ws);
+    const before = normalizeForDiff(ce);
+    const after = normalizeForDiff(ws);
+    if (before === after) {
+      sameCount += 1;
+      continue;
+    }
+    const lines = diffLines(before, after);
     let addedLines = 0;
     let removedLines = 0;
     for (const part of lines) {
-      const lineCount = countLines(part.value);
-      if (part.added) addedLines += lineCount;
-      if (part.removed) removedLines += lineCount;
-    }
-
-    if (ws === ce) {
-      sameCount += 1;
-      continue;
+      if (part.added) addedLines += part.count;
+      if (part.removed) removedLines += part.count;
     }
 
     changedCount += 1;
@@ -642,6 +388,7 @@ export async function readSkillText(basePath: string, source: SkillSource, tool:
   assertManagedSkillRelativePath(relativePath);
   if (!isEditableTextFile(relativePath)) throw new Error("텍스트 파일만 편집할 수 있습니다.");
   const target = resolveSkillPath(basePath, tool, relativePath, source);
+  await assertContainedPath(basePath, target);
   return fs.readFile(target, "utf8");
 }
 
@@ -649,6 +396,7 @@ export async function writeSkillText(basePath: string, source: SkillSource, tool
   assertManagedSkillRelativePath(relativePath);
   if (!isEditableTextFile(relativePath)) throw new Error("텍스트 파일만 저장할 수 있습니다.");
   const target = resolveSkillPath(basePath, tool, relativePath, source);
+  await assertContainedPath(basePath, target);
   await fs.mkdir(path.dirname(target), { recursive: true });
   await fs.writeFile(target, content, "utf8");
 }
@@ -663,6 +411,7 @@ export async function createSkillNode(
 ): Promise<void> {
   assertManagedSkillRelativePath(relativePath);
   const target = resolveSkillPath(basePath, tool, relativePath, source);
+  await assertContainedPath(basePath, target);
   if (await existsPath(target)) throw new Error("이미 같은 경로가 존재합니다.");
 
   if (nodeType === "folder") {
@@ -684,6 +433,7 @@ export async function renameSkillNode(
   assertManagedSkillRelativePath(toRelativePath);
   const fromPath = resolveSkillPath(basePath, tool, fromRelativePath, source);
   const toPath = resolveSkillPath(basePath, tool, toRelativePath, source);
+  await Promise.all([assertContainedPath(basePath, fromPath), assertContainedPath(basePath, toPath)]);
 
   if (!(await existsPath(fromPath))) throw new Error("원본 경로가 존재하지 않습니다.");
   if (await existsPath(toPath)) throw new Error("대상 경로가 이미 존재합니다.");
@@ -700,6 +450,7 @@ export async function deleteSkillNode(
 ): Promise<void> {
   assertManagedSkillRelativePath(relativePath);
   const target = resolveSkillPath(basePath, tool, relativePath, source);
+  await assertContainedPath(basePath, target);
   if (!(await existsPath(target))) throw new Error("삭제 대상이 존재하지 않습니다.");
   await fs.rm(target, { recursive: true, force: true });
 }
@@ -715,6 +466,7 @@ export async function duplicateSkillNode(
   assertManagedSkillRelativePath(toRelativePath);
   const fromPath = resolveSkillPath(basePath, tool, fromRelativePath, source);
   const toPath = resolveSkillPath(basePath, tool, toRelativePath, source);
+  await Promise.all([assertContainedPath(basePath, fromPath), assertContainedPath(basePath, toPath)]);
 
   if (!(await existsPath(fromPath))) throw new Error("복제 원본이 존재하지 않습니다.");
   if (await existsPath(toPath)) throw new Error("복제 대상 경로가 이미 존재합니다.");
@@ -839,6 +591,10 @@ async function copyInstructions(
       ? resolveInstructionPath(centralRepoPath, "central", normalizedProfile, relativePath)
       : resolveInstructionPath(workspacePath, "workspace", normalizedProfile, relativePath);
 
+    await Promise.all([
+      assertContainedPath(mode === "promote" ? workspacePath : centralRepoPath, src),
+      assertContainedPath(mode === "promote" ? centralRepoPath : workspacePath, dest)
+    ]);
     if (!(await existsPath(src))) {
       const sourceLabel = mode === "promote" ? "Workspace" : "Central";
       throw new Error(`${sourceLabel} instruction 파일을 찾을 수 없습니다: ${relativePath}`);
@@ -865,6 +621,7 @@ async function copyWorkspaceToCentral(
     const src = resolveSkillPath(workspacePath, selection.tool, selection.relativePath, "workspace");
     const dest = resolveSkillPath(centralRepoPath, selection.tool, selection.relativePath, "central");
 
+    await Promise.all([assertContainedPath(workspacePath, src), assertContainedPath(centralRepoPath, dest)]);
     if (!(await existsPath(src))) {
       throw new Error(`Workspace 파일을 찾을 수 없습니다: ${selection.tool}/${selection.relativePath}`);
     }
@@ -887,6 +644,7 @@ async function copyCentralToWorkspace(
     const src = resolveSkillPath(centralRepoPath, selection.tool, selection.relativePath, "central");
     const dest = resolveSkillPath(workspacePath, selection.tool, selection.relativePath, "workspace");
 
+    await Promise.all([assertContainedPath(centralRepoPath, src), assertContainedPath(workspacePath, dest)]);
     if (!(await existsPath(src))) {
       throw new Error(`Central 파일을 찾을 수 없습니다: ${selection.tool}/${selection.relativePath}`);
     }

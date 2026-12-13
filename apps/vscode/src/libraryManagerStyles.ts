@@ -33,17 +33,31 @@ export function renderLibraryManagerStyles(): string {
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    input, select, button {
+    input, button {
       max-width: 100%;
-      min-height: 30px;
+      min-height: 28px;
       border: 1px solid var(--vscode-panel-border);
-      border-radius: 5px;
+      border-radius: 7px;
       padding: 4px 8px;
       font: inherit;
       color: var(--vscode-input-foreground);
       background: var(--vscode-input-background);
     }
-    button { cursor: pointer; }
+    select {
+      max-width: 100%;
+      min-height: 28px;
+      border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
+      border-radius: 7px;
+      padding: 4px 8px;
+      font: inherit;
+      color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+      background: var(--vscode-dropdown-background, var(--vscode-input-background));
+    }
+    button {
+      color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+      background: var(--vscode-button-secondaryBackground, var(--vscode-input-background));
+      cursor: pointer;
+    }
     button:disabled { opacity: .5; cursor: default; }
     .primary {
       border-color: var(--vscode-button-background);

@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import * as vscode from "vscode";
 import type { SkillAssetTreeMeta, SkillAssetWarning, SkillTreeNode, TransferPlanItem } from "./types";
-import { buildFolderDiffRows, resolveSkillPath, type FolderEntryRow } from "./skillPaths";
+import { buildFolderDiffRows, resolveExistingSkillPath, type FolderEntryRow } from "./skillPaths";
 import { createFileUriFromAbsolutePath } from "./extensionSupport";
 import { renderFolderTransferDiffHtml, renderTypeChangedTransferDiffHtml } from "./transferDiffViews";
 import type { SkillTreeProvider } from "./views/skillTreeProvider";
@@ -91,9 +91,9 @@ export function createReviewTools(args: {
     ));
   };
 
-  const getAbsoluteSkillPath = (side: TreeSide, tool: SkillTreeNode["tool"], relativePath: string): string => {
+  const getAbsoluteSkillPath = (side: TreeSide, tool: SkillTreeNode["tool"], relativePath: string): Promise<string> => {
     const basePath = side === "workspace" ? args.state.workspacePath : args.state.centralRepoPath;
-    return resolveSkillPath(basePath, tool, relativePath, side);
+    return resolveExistingSkillPath(basePath, tool, relativePath, side);
   };
 
   const resolveSkillAssetNode = (side: TreeSide, node: SkillTreeNode | null | undefined): SkillTreeNode | null => {
@@ -120,13 +120,13 @@ export function createReviewTools(args: {
     };
   };
 
-  const buildFixPrompt = (
+  const buildFixPrompt = async (
     side: TreeSide,
     target: SkillTreeNode,
     sideLabel: string,
     warnings: Array<{ node: SkillTreeNode; warning: SkillAssetWarning }>
-  ): string => {
-    const skillRoot = getAbsoluteSkillPath(side, target.tool, target.relativePath);
+  ): Promise<string> => {
+    const skillRoot = await getAbsoluteSkillPath(side, target.tool, target.relativePath);
     const lines = [
       args.tr("# Fix Skill Bridge warnings"),
       "",
@@ -146,7 +146,7 @@ export function createReviewTools(args: {
       const relativePath = item.warning.relativePath ?? item.node.relativePath;
       lines.push(
         `${index + 1}. ${warningCodeLabel(item.warning.code)} (${item.warning.code})`,
-        args.tr("   - File: {0}", String(getAbsoluteSkillPath(side, target.tool, relativePath))),
+        args.tr("   - File: {0}", String(await getAbsoluteSkillPath(side, target.tool, relativePath))),
         args.tr("   - Message: {0}", String(item.warning.message)),
         ""
       );
@@ -178,7 +178,7 @@ export function createReviewTools(args: {
       const warnings = collectWarningReasons(target);
       const titlePath = target.relativePath || target.label;
       const sideLabel = side === "workspace" ? args.tr("Workspace") : args.tr("Central");
-      const skillRoot = getAbsoluteSkillPath(side, target.tool, target.relativePath);
+      const skillRoot = await getAbsoluteSkillPath(side, target.tool, target.relativePath);
       const currentStatus = target.assetStatus ? skillAssetStatusLabel(target.assetStatus) : args.tr("Unknown");
       const lines = [
         args.tr("# Skill Bridge Skill Status"),
@@ -206,7 +206,7 @@ export function createReviewTools(args: {
             "",
             args.tr("- Message: {0}", String(item.warning.message)),
             args.tr("- Relative path: {0}", String(relativePath)),
-            args.tr("- Absolute path: {0}", String(getAbsoluteSkillPath(side, target.tool, relativePath))),
+            args.tr("- Absolute path: {0}", String(await getAbsoluteSkillPath(side, target.tool, relativePath))),
             args.tr("- Code: {0}", String(item.warning.code)),
             ""
           );
@@ -229,7 +229,7 @@ export function createReviewTools(args: {
         await vscode.env.clipboard.writeText(statusReport);
         vscode.window.setStatusBarMessage(args.tr("Skill status copied."), 3000);
       } else if (action === copyFixPromptLabel) {
-        await vscode.env.clipboard.writeText(buildFixPrompt(side, target, sideLabel, warnings));
+        await vscode.env.clipboard.writeText(await buildFixPrompt(side, target, sideLabel, warnings));
         vscode.window.setStatusBarMessage(args.tr("Fix Prompt copied."), 3000);
       }
     } catch (error) {
@@ -320,28 +320,21 @@ export function createReviewTools(args: {
         return;
       }
 
-      const emptyDoc = await vscode.workspace.openTextDocument({ language: "plaintext", content: "" });
-      const srcDocPromise = vscode.workspace.openTextDocument(createFileUriFromAbsolutePath(item.src));
-      const dstDocPromise = vscode.workspace.openTextDocument(createFileUriFromAbsolutePath(item.dst));
-      let leftDoc: vscode.TextDocument;
-      let rightDoc: vscode.TextDocument;
-      if (item.status === "added") {
-        leftDoc = emptyDoc;
-        rightDoc = await srcDocPromise;
-      } else if (item.status === "removed") {
-        leftDoc = await dstDocPromise;
-        rightDoc = emptyDoc;
-      } else {
-        leftDoc = await dstDocPromise;
-        rightDoc = await srcDocPromise;
-      }
+      const openSide = async (target: string | null): Promise<vscode.TextDocument> =>
+        target === null
+          ? vscode.workspace.openTextDocument({ language: "plaintext", content: "" })
+          : vscode.workspace.openTextDocument(createFileUriFromAbsolutePath(target));
+      const [leftDoc, rightDoc] = await Promise.all([
+        openSide(item.status === "added" ? null : item.dst),
+        openSide(item.status === "removed" ? null : item.src)
+      ]);
       const title = `Diff: ${item.tool}/${item.relativePath}`;
       await vscode.commands.executeCommand("vscode.diff", leftDoc.uri, rightDoc.uri, title, {
         preview: true,
         preserveFocus: false
       });
-    } catch {
-      vscode.window.showInformationMessage(args.tr("This file cannot be opened as a text diff."));
+    } catch (error) {
+      throw new Error(args.tr("This file cannot be opened as a text diff."), { cause: error });
     }
   };
 

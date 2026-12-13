@@ -31,7 +31,7 @@ export function renderGroupOverviewHtml(webview: vscode.Webview, data: GroupOver
   <style>${renderWebviewCommonStyles()}${renderGroupOverviewStyles()}</style>
 </head>
 <body>
-  <div class="wrap sb-root ${isSingleGroupView ? "single-group-view" : "multi-group-view"} ${data.agentFilter ? "filtered-agent-view" : ""}" data-selection-mode="none">
+  <div class="wrap sb-root ${isSingleGroupView ? "single-group-view" : "multi-group-view"} ${data.agentFilter ? "filtered-agent-view" : ""}" data-selection-mode="none" data-width="medium" data-height="regular">
     <div class="top sb-topbar">
       <h1>${esc(t("Group Overview"))}: ${esc(data.side)}${data.agentFilter ? ` / ${esc(data.agentFilter)}` : ""}</h1>
       <div class="top-actions">
@@ -41,14 +41,22 @@ export function renderGroupOverviewHtml(webview: vscode.Webview, data: GroupOver
     <div class="controls">
       <div class="toolbar sb-toolbar">
         <input id="search" aria-label="${escAttr(t("Search groups and skills"))}" placeholder="${esc(t("Search agent, group, skill, or description..."))}" />
-        <button id="expandAll" class="sb-button" type="button">${esc(t("Expand skill details"))}</button>
-        <button id="collapseAll" class="sb-button" type="button">${esc(t("Collapse skill details"))}</button>
+        <div class="toolbar-aux">
+          <button id="expandAll" class="sb-button sb-button-ghost" type="button">${esc(t("Expand skill details"))}</button>
+          <button id="collapseAll" class="sb-button sb-button-ghost" type="button">${esc(t("Collapse skill details"))}</button>
+        </div>
       </div>
-      <div class="batch-actions sb-toolbar">
-        <span id="selectedGroupCount" class="summary sb-muted">${esc(t("No groups selected"))}</span>
-        <button id="batchAddSkills" class="sb-button" type="button">${esc(t("Add existing skills to selected groups"))}</button>
+      <div class="batch-actions">
+        <span id="selectedGroupCount" class="selection-count">${esc(t("No groups selected"))}</span>
         <button id="batchTransferWithSkills" class="primary sb-button sb-button-primary" type="button">${esc(t("Apply selected groups + skills"))}</button>
-        <button id="batchTransferGroupOnly" class="sb-button" type="button">${esc(t("Apply selected group info only"))}</button>
+        <details class="more-actions">
+          <summary>${esc(t("More actions"))}</summary>
+          <div class="more-actions-panel sb-menu-panel">
+            <button id="batchAddSkills" class="sb-button" type="button">${esc(t("Add existing skills to selected groups"))}</button>
+            <button id="batchCopyToAgents" class="sb-button" type="button">${esc(t("Copy selected groups to another agent"))}</button>
+            <button id="batchTransferGroupOnly" class="sb-button" type="button">${esc(t("Apply selected group info only"))}</button>
+          </div>
+        </details>
       </div>
     </div>
     <div id="agentFilter" class="agent-filter">
@@ -93,10 +101,24 @@ export function renderGroupOverviewHtml(webview: vscode.Webview, data: GroupOver
     const toggleGroups = document.getElementById("toggleGroups");
     function setStatus(message, tone) { statusController?.set(message, tone || "info"); }
     function selectedGroupIds() { return Array.from(document.querySelectorAll(".group-row:not(.hidden) input[data-group-select]:checked")).map((item) => item.getAttribute("data-group-select") || "").filter(Boolean); }
+    function skillInputs(group) { return Array.from(group?.querySelectorAll("input[data-skill-target]") || []).filter((item) => item instanceof HTMLInputElement); }
+    function syncSkillSelectAll(group) {
+      if (!(group instanceof HTMLElement)) return;
+      const master = group.querySelector("input[data-select-all-skills]");
+      const countEl = group.querySelector("[data-skill-selected-count]");
+      const checks = skillInputs(group);
+      const selected = checks.filter((item) => item.checked).length;
+      if (master instanceof HTMLInputElement) {
+        master.disabled = checks.length === 0;
+        master.checked = checks.length > 0 && selected === checks.length;
+        master.indeterminate = selected > 0 && selected < checks.length;
+      }
+      if (countEl) countEl.textContent = selected === 0 ? "" : "${esc(t("{0} of {1} selected"))}".replace("{0}", String(selected)).replace("{1}", String(checks.length));
+    }
     function syncBatchState() {
       const ids = selectedGroupIds();
       if (selectedGroupCount) selectedGroupCount.textContent = ids.length === 0 ? "${esc(t("No groups selected"))}" : ids.length + " ${esc(t("groups selected"))}";
-      document.querySelectorAll("#batchAddSkills,#batchTransferWithSkills,#batchTransferGroupOnly").forEach((item) => { if (item instanceof HTMLButtonElement) item.disabled = ids.length === 0; });
+      document.querySelectorAll("#batchAddSkills,#batchCopyToAgents,#batchTransferWithSkills,#batchTransferGroupOnly").forEach((item) => { if (item instanceof HTMLButtonElement) item.disabled = ids.length === 0; });
       const root = document.querySelector(".sb-root");
       root?.setAttribute("data-selection-mode", ids.length > 1 ? "multiple" : ids.length === 1 ? "single" : "none");
       const visibleChecks = Array.from(document.querySelectorAll(".group-row:not(.hidden) input[data-group-select]"));
@@ -173,6 +195,10 @@ export function renderGroupOverviewHtml(webview: vscode.Webview, data: GroupOver
           mode: transfer.getAttribute("data-transfer-mode") || "withSkills"
         }, transfer);
       }
+      const copyToAgents = target instanceof Element ? target.closest("button[data-copy-group-to-agents]") : null;
+      if (copyToAgents instanceof HTMLButtonElement) {
+        postAction({ type: "copyGroupToAgents", groupId: copyToAgents.getAttribute("data-copy-group-to-agents") || "" }, copyToAgents);
+      }
       const installNpx = target instanceof Element ? target.closest("button[data-install-npx]") : null;
       if (installNpx instanceof HTMLButtonElement) {
         postAction({ type: "installNpx", side: installNpx.getAttribute("data-install-npx") || "workspace" }, installNpx);
@@ -196,6 +222,7 @@ export function renderGroupOverviewHtml(webview: vscode.Webview, data: GroupOver
         postAction({ type: "removeSkills", groupId: removeSkills.getAttribute("data-remove-skills") || "", targets }, removeSkills);
       }
       if (target instanceof HTMLElement && target.id === "batchAddSkills") postAction({ type: "addSkillsToGroups", groupIds: selectedGroupIds() }, target);
+      if (target instanceof HTMLElement && target.id === "batchCopyToAgents") postAction({ type: "copyGroupsToAgents", groupIds: selectedGroupIds() }, target);
       if (target instanceof HTMLElement && target.id === "batchTransferWithSkills") postAction({ type: "transferGroups", groupIds: selectedGroupIds(), mode: "withSkills" }, target);
       if (target instanceof HTMLElement && target.id === "batchTransferGroupOnly") postAction({ type: "transferGroups", groupIds: selectedGroupIds(), mode: "groupOnly" }, target);
       if (target instanceof HTMLElement && target.id === "expandAll") document.querySelectorAll("details.skill-folder").forEach((item) => { item.open = true; });
@@ -211,7 +238,23 @@ export function renderGroupOverviewHtml(webview: vscode.Webview, data: GroupOver
         showGroup(row.getAttribute("data-group-id") || "");
       }
     });
-    document.querySelectorAll("input[data-skill-target]").forEach((item) => item.addEventListener("click", (event) => event.stopPropagation()));
+    document.querySelectorAll("input[data-skill-target]").forEach((item) => {
+      item.addEventListener("click", (event) => event.stopPropagation());
+      item.addEventListener("change", () => {
+        const group = item.closest(".group-detail");
+        if (group instanceof HTMLElement) syncSkillSelectAll(group);
+      });
+    });
+    document.querySelectorAll("input[data-select-all-skills]").forEach((item) => {
+      item.addEventListener("click", (event) => event.stopPropagation());
+      item.addEventListener("change", () => {
+        const group = item.closest(".group-detail");
+        const checked = item instanceof HTMLInputElement && item.checked;
+        skillInputs(group).forEach((check) => { check.checked = checked; });
+        if (group instanceof HTMLElement) syncSkillSelectAll(group);
+      });
+    });
+    document.querySelectorAll(".group-detail").forEach((group) => syncSkillSelectAll(group));
     document.querySelectorAll("input[data-group-select]").forEach((item) => { item.addEventListener("click", (event) => event.stopPropagation()); item.addEventListener("change", syncBatchState); });
     document.querySelector(".group-list")?.addEventListener("keydown", (event) => {
       if (!(event instanceof KeyboardEvent) || (event.key !== "Enter" && event.key !== " ")) return;
@@ -223,6 +266,12 @@ export function renderGroupOverviewHtml(webview: vscode.Webview, data: GroupOver
     });
     agentFilter?.addEventListener("click", (event) => { const target = event.target; const button = target instanceof Element ? target.closest("[data-agent-filter]") : null; if (button instanceof HTMLElement) chooseAgent(button.getAttribute("data-agent-filter") || "all"); });
     search?.addEventListener("input", applySearch);
+    document.addEventListener("click", (event) => {
+      document.querySelectorAll("details.more-actions[open]").forEach((item) => {
+        if (event.target instanceof Node && item.contains(event.target)) return;
+        item.open = false;
+      });
+    });
     applySearch();
   </script>
 </body>
@@ -244,6 +293,7 @@ function renderGroupCard(group: GroupOverviewGroup, t: (message: string, ...args
     ? t("No source skill files are currently available. Run Install from npx on this side first.")
     : t("No source skill files are currently available for this group.");
   const transferTitle = hasAvailableTargets ? transferHelp : unavailableTransferHelp;
+  const copyHelp = t("Copy this group's skills into another agent on this side.");
   const latestAppliedLabel = hasHistoryValue(group.latestHistoryAt) ? compactTimestamp(group.latestHistoryAt) : t("Not applied");
   return `
     <article class="group-detail ${active ? "" : "hidden"}" data-group-id="${escAttr(group.id)}" data-search="${esc(searchText.toLowerCase())}">
@@ -267,9 +317,10 @@ function renderGroupCard(group: GroupOverviewGroup, t: (message: string, ...args
         <div class="actions">
           <div class="action-buttons">
             <button class="primary sb-button sb-button-primary" data-transfer-group="${escAttr(group.id)}" data-transfer-mode="withSkills" ${hasAvailableTargets ? "" : "disabled"} title="${escAttr(transferTitle)}">${esc(primaryAction)}</button>
+            <button class="sb-button" data-copy-group-to-agents="${escAttr(group.id)}" ${hasAvailableTargets ? "" : "disabled"} title="${escAttr(copyHelp)}">${esc(t("Copy to Another Agent"))}</button>
             <details class="more-actions">
               <summary>${esc(t("More actions"))}</summary>
-              <div class="more-actions-panel">
+              <div class="more-actions-panel sb-menu-panel">
                 <button class="sb-button" data-transfer-group="${escAttr(group.id)}" data-transfer-mode="groupOnly">${esc(t("Group info only (no files)"))}</button>
                 <button class="sb-button" data-add-skills="${escAttr(group.id)}">${esc(t("Add existing skills"))}</button>
                 <button class="sb-button" data-remove-skills="${escAttr(group.id)}">${esc(t("Remove from group"))}</button>
@@ -300,6 +351,13 @@ function renderGroupCard(group: GroupOverviewGroup, t: (message: string, ...args
       </details>
       <details class="skill-section" open>
         <summary>${esc(t("Skills in this group"))} <span class="meta-inline">${skillFolders.length} ${esc(t("skills"))}</span></summary>
+        <div class="skill-toolbar">
+          <label class="skill-select-all">
+            <input type="checkbox" data-select-all-skills ${skillFolders.length === 0 ? "disabled" : ""} aria-label="${escAttr(t("Select all skills in this group"))}" />
+            <span>${esc(t("Select All"))}</span>
+          </label>
+          <span class="skill-selected-count sb-muted" data-skill-selected-count></span>
+        </div>
         <div class="skill-folders">
           ${folderHtml || `<div class="empty sb-empty">${esc(t("No skills found."))}</div>`}
         </div>

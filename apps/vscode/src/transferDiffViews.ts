@@ -142,11 +142,11 @@ export function renderFolderDiffSummaryHtml(
     thead { background: var(--vscode-sideBar-background); position: sticky; top: 0; z-index: 1; }
     tbody tr:hover { background: var(--vscode-list-hoverBackground); }
     .badge { display: inline-block; border-radius: 999px; padding: 2px 8px; font-size: 11px; }
-    .change-A { background: rgba(34, 197, 94, .18); color: #22c55e; }
-    .change-D { background: rgba(239, 68, 68, .18); color: #ef4444; }
-    .change-M { background: rgba(245, 158, 11, .18); color: #f59e0b; }
-    .change-T { background: rgba(244, 114, 182, .18); color: #f472b6; }
-    .change-= { background: rgba(148, 163, 184, .18); color: var(--vscode-descriptionForeground); }
+    .change-A { background: color-mix(in oklab, var(--sb-success) 18%, transparent); color: var(--sb-success); }
+    .change-D { background: color-mix(in oklab, var(--sb-danger) 18%, transparent); color: var(--sb-danger); }
+    .change-M { background: color-mix(in oklab, var(--sb-warning) 18%, transparent); color: var(--sb-warning); }
+    .change-T { background: color-mix(in oklab, var(--vscode-charts-purple, var(--sb-danger)) 18%, transparent); color: var(--vscode-charts-purple, var(--sb-danger)); }
+    .change-= { background: color-mix(in oklab, var(--vscode-descriptionForeground) 18%, transparent); color: var(--vscode-descriptionForeground); }
     .path { display: inline-block; max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
     .copy { margin-left: 6px; padding: 2px 6px; font-size: 11px; }
     .hidden-row { display: none; }
@@ -289,9 +289,9 @@ export function renderFolderTransferDiffHtml(
     th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--vscode-panel-border); vertical-align: top; }
     thead { background: var(--vscode-sideBar-background); position: sticky; top: 0; z-index: 1; }
     tbody tr:hover { background: var(--vscode-list-hoverBackground); }
-    .status-A { color: #22c55e; }
-    .status-D { color: #ef4444; }
-    .status-M { color: #f59e0b; }
+    .status-A { color: var(--sb-success); }
+    .status-D { color: var(--sb-danger); }
+    .status-M { color: var(--sb-warning); }
     .status-= { color: var(--vscode-descriptionForeground); }
     .path { display: inline-block; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
     .copy { margin-left: 6px; padding: 2px 6px; font-size: 11px; }

@@ -150,6 +150,7 @@ export type TransferPlanItem = {
   relativePath: string;
   entryKind: "file" | "folder";
   changeKind: TransferStatus;
+  summaryOnly?: boolean;
   src: string;
   dst: string;
   status: TransferStatus;

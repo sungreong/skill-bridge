@@ -127,7 +127,9 @@ export function normalizeForDiff(text: string): string {
 
 export function countLines(text: string): number {
   if (!text) return 0;
-  return text.replace(/\r\n/g, "\n").split("\n").length;
+  let lines = text.endsWith("\n") ? 0 : 1;
+  for (let index = text.indexOf("\n"); index >= 0; index = text.indexOf("\n", index + 1)) lines++;
+  return lines;
 }
 
 export function byteLength(text: string): number {
@@ -192,8 +194,9 @@ export async function existsPath(target: string): Promise<boolean> {
 export async function readIfExists(target: string): Promise<string | undefined> {
   try {
     return await fs.readFile(target, "utf8");
-  } catch {
-    return undefined;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
   }
 }
 
@@ -219,13 +222,15 @@ export async function listGitRemotes(repoPath: string, runGit: (cwd: string, arg
 export async function collectFiles(root: string, options?: CollectFilesOptions): Promise<string[]> {
   const out: string[] = [];
   const skipDirNames = options?.skipDirNames;
-  const containmentRoot = options?.containmentRoot ?? root;
+  const containmentRoot = await fs.realpath(options?.containmentRoot ?? root);
+  const realRoot = await fs.realpath(root);
+  if (!isWithinPath(containmentRoot, realRoot)) return [];
   const visitedDirs = new Set<string>();
 
   async function walk(current: string, fromSymlink = false): Promise<void> {
     const visitKey = fromSymlink
       ? await fs.realpath(current).catch(() => path.resolve(current))
-      : path.resolve(current);
+      : path.join(realRoot, path.relative(root, current));
     if (visitedDirs.has(visitKey)) return;
     visitedDirs.add(visitKey);
 
@@ -261,6 +266,7 @@ export async function collectFiles(root: string, options?: CollectFilesOptions):
 }
 
 export async function copyDirectory(from: string, to: string): Promise<void> {
+  if (isWithinPath(from, to)) throw new Error("원본 폴더 내부에는 복제할 수 없습니다.");
   await fs.mkdir(to, { recursive: true });
   const entries = await fs.readdir(from, { withFileTypes: true });
   await mapLocalWithConcurrency(entries, 12, async (entry) => {

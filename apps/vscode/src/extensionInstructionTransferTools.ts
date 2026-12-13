@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { assertContainedPath, scanSensitiveContent } from "./vendor/core";
 import * as vscode from "vscode";
 import { createFileUriFromAbsolutePath } from "./extensionSupport";
 import type { GroupTarget, SelectionGroup, SkillFile, SkillTreeNode, ToolType } from "./types";
@@ -68,7 +69,6 @@ export function createExtensionInstructionTransferTools(args: {
   transferInstructions: (sourceSide: TreeSide, targets: InstructionTransferTarget[]) => Promise<{ copied: number; unchanged: number; skipped: number; failed: number }>;
   summarizeInstructionProfiles: (targets: InstructionTransferTarget[]) => string;
   openInstructionDiff: (sourceSide: TreeSide, relativePath: string, sourcePath: string, targetPath: string) => Promise<void>;
-  isSameFileContent: (src: string, dst: string, srcSize: number, dstSize: number) => Promise<boolean>;
 } {
   const getInstructionTransferTargets = (side: TreeSide, nodes: SkillTreeNode[]): InstructionTransferTarget[] => {
     const sourceInstructions = side === "workspace" ? args.state.workspaceInstructions : [];
@@ -147,24 +147,35 @@ export function createExtensionInstructionTransferTools(args: {
           ? args.resolveCentralInstructionPath(args.state.centralRepoPath, workspaceProfileId, relativePath)
           : args.resolveWorkspaceInstructionPath(args.state.workspacePath, relativePath);
 
+        const checkPaths = async (): Promise<void> => {
+          await Promise.all([
+            assertContainedPath(sourceSide === "workspace" ? args.state.workspacePath : args.state.centralRepoPath, sourcePath),
+            assertContainedPath(sourceSide === "workspace" ? args.state.centralRepoPath : args.state.workspacePath, targetPath)
+          ]);
+        };
+        await checkPaths();
         if (!(await args.exists(sourcePath))) {
           failed += 1;
           args.output.appendLine(`[InstructionTransfer] source missing: ${sourcePath}`);
           continue;
         }
 
-        if (await args.exists(targetPath)) {
-          const [sourceBuffer, targetBuffer] = await Promise.all([fs.readFile(sourcePath), fs.readFile(targetPath)]);
+        const sourceBuffer = await fs.readFile(sourcePath);
+        const targetBuffer = await fs.readFile(targetPath).catch((error: unknown) => {
+          if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+          throw error;
+        });
+        if (targetBuffer) {
           if (sourceBuffer.equals(targetBuffer)) {
             unchanged += 1;
             continue;
           }
 
           await openInstructionDiff(sourceSide, relativePath, sourcePath, targetPath);
-          const applyLabel = "Apply";
-          const skipLabel = "Skip";
+          const applyLabel = args.tr("Overwrite");
+          const skipLabel = args.tr("Cancel");
           const ok = await vscode.window.showWarningMessage(
-            `Overwrite instruction "${relativePath}" on the ${sourceSide === "workspace" ? "Central" : "Workspace"} side?`,
+            args.tr("Overwrite {0} in {1}?", relativePath, sourceSide === "workspace" ? args.tr("Central") : args.tr("Workspace")),
             { modal: true },
             applyLabel,
             skipLabel
@@ -175,8 +186,19 @@ export function createExtensionInstructionTransferTools(args: {
           }
         }
 
+        if (sourceSide === "workspace" && scanSensitiveContent(sourceBuffer.toString("utf8")).length) {
+          const proceed = args.tr("Save to Central");
+          if (await vscode.window.showWarningMessage(args.tr("Possible sensitive information in {0}. Continue?", relativePath), { modal: true }, proceed) !== proceed) {
+            skipped += 1;
+            continue;
+          }
+        }
+        await checkPaths();
+        if (targetBuffer && !(await fs.readFile(targetPath)).equals(targetBuffer)) {
+          throw new Error(args.tr("Files changed during review. Refresh and review again."));
+        }
         await fs.mkdir(path.dirname(targetPath), { recursive: true });
-        await fs.copyFile(sourcePath, targetPath);
+        await fs.writeFile(targetPath, sourceBuffer, { flag: targetBuffer ? "w" : "wx" });
         copied += 1;
       } catch (error) {
         failed += 1;
@@ -250,6 +272,10 @@ export function createExtensionInstructionTransferTools(args: {
         }),
         scopeHints
       });
+      if (result.failed > 0) {
+        await args.refresh();
+        return;
+      }
       const mirroredGroups = await args.mirrorGroupsForTransferResult("workspace", result, selectedGroup ? [selectedGroup.id] : undefined);
       await args.refresh();
       if (result.copied + result.deleted === 0) {
@@ -314,6 +340,10 @@ export function createExtensionInstructionTransferTools(args: {
         }),
         scopeHints
       });
+      if (result.failed > 0) {
+        await args.refresh();
+        return;
+      }
       const mirroredGroups = await args.mirrorGroupsForTransferResult("central", result, selectedGroup ? [selectedGroup.id] : undefined);
       await args.refresh();
       if (result.copied + result.deleted === 0) {
@@ -326,19 +356,12 @@ export function createExtensionInstructionTransferTools(args: {
     }
   };
 
-  const isSameFileContent = async (src: string, dst: string, srcSize: number, dstSize: number): Promise<boolean> => {
-    if (srcSize !== dstSize) return false;
-    const [srcBuffer, dstBuffer] = await Promise.all([fs.readFile(src), fs.readFile(dst)]);
-    return srcBuffer.equals(dstBuffer);
-  };
-
   return {
     promoteSelected,
     importSelected,
     getInstructionTransferTargets,
     transferInstructions,
     summarizeInstructionProfiles,
-    openInstructionDiff,
-    isSameFileContent
+    openInstructionDiff
   };
 }

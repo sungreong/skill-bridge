@@ -183,7 +183,8 @@ function renderProjectPresetOverviewHtml(
     .toolbar { align-items: flex-end; }
     h1, h2 { min-width: 0; margin: 0; font-size: 15px; line-height: 1.35; }
     .summary, .muted { color: var(--vscode-descriptionForeground); font-size: 12px; }
-    input, textarea, select { width: 100%; font: inherit; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); border-radius: 5px; padding: 6px 8px; }
+    input, textarea { width: 100%; font: inherit; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); border-radius: 7px; padding: 6px 8px; }
+    select { width: 100%; font: inherit; color: var(--vscode-dropdown-foreground, var(--vscode-foreground)); background: var(--vscode-dropdown-background, var(--vscode-input-background)); border: 1px solid var(--vscode-dropdown-border, var(--vscode-input-border, var(--vscode-panel-border))); border-radius: 7px; padding: 6px 8px; }
     textarea { min-height: 58px; resize: vertical; }
     label { display: grid; gap: 4px; color: var(--vscode-descriptionForeground); font-size: 12px; }
     button { font: inherit; border: 1px solid var(--vscode-panel-border); border-radius: 5px; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); padding: 5px 9px; cursor: pointer; }

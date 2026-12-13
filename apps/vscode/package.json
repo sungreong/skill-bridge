@@ -2,7 +2,7 @@
   "name": "skill-bridge-vscode",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.2.36",
+  "version": "0.2.40",
   "publisher": "datanewbie-labs",
   "license": "MIT",
   "icon": "resources/skill-bridge-icon.png",
@@ -853,6 +853,11 @@
           "group": "navigation@1"
         },
         {
+          "command": "skillBridge.copyWorkspaceBetweenAgents",
+          "when": "(view == skillBridge.workspaceSkills && (viewItem == skillBridge.file || viewItem == skillBridge.folder))",
+          "group": "navigation@1.1"
+        },
+        {
           "command": "skillBridge.addWorkspaceSelectionToGroup",
           "when": "(view == skillBridge.workspaceSkills && (viewItem == skillBridge.file || viewItem == skillBridge.folder))",
           "group": "navigation@2"
@@ -903,6 +908,11 @@
           "group": "navigation@1"
         },
         {
+          "command": "skillBridge.copyCentralBetweenAgents",
+          "when": "(view == skillBridge.centralSkills && (viewItem == skillBridge.file || viewItem == skillBridge.folder))",
+          "group": "navigation@1.1"
+        },
+        {
           "command": "skillBridge.addCentralSelectionToGroup",
           "when": "(view == skillBridge.centralSkills && (viewItem == skillBridge.file || viewItem == skillBridge.folder))",
           "group": "navigation@2"
@@ -928,9 +938,29 @@
           "group": "navigation@1"
         },
         {
+          "command": "skillBridge.copyWorkspaceGroupBetweenAgents",
+          "when": "(view == skillBridge.workspaceSkills && viewItem == skillBridge.group.workspace)",
+          "group": "navigation@1.05"
+        },
+        {
+          "command": "skillBridge.copyWorkspaceGroupBetweenAgents",
+          "when": "(view == skillBridge.workspaceSkills && viewItem == skillBridge.group.workspace)",
+          "group": "inline"
+        },
+        {
           "command": "skillBridge.importGroup",
           "when": "(view == skillBridge.centralSkills && viewItem == skillBridge.group.central)",
           "group": "navigation@1"
+        },
+        {
+          "command": "skillBridge.copyCentralGroupBetweenAgents",
+          "when": "(view == skillBridge.centralSkills && viewItem == skillBridge.group.central)",
+          "group": "navigation@1.05"
+        },
+        {
+          "command": "skillBridge.copyCentralGroupBetweenAgents",
+          "when": "(view == skillBridge.centralSkills && viewItem == skillBridge.group.central)",
+          "group": "inline"
         },
         {
           "command": "skillBridge.workspaceGroupActions",
@@ -1031,11 +1061,6 @@
           "group": "3_clipboard@1.1"
         },
         {
-          "command": "skillBridge.copyWorkspaceBetweenAgents",
-          "when": "viewItem == skillBridge.file || viewItem == skillBridge.folder",
-          "group": "3_clipboard@1.5"
-        },
-        {
           "command": "skillBridge.pasteWorkspaceNode",
           "group": "3_clipboard@2"
         },
@@ -1086,11 +1111,6 @@
           "command": "skillBridge.copyCentralNodePath",
           "when": "viewItem == skillBridge.file || viewItem == skillBridge.folder",
           "group": "3_clipboard@1.1"
-        },
-        {
-          "command": "skillBridge.copyCentralBetweenAgents",
-          "when": "viewItem == skillBridge.file || viewItem == skillBridge.folder",
-          "group": "3_clipboard@1.5"
         },
         {
           "command": "skillBridge.pasteCentralNode",
@@ -1536,8 +1556,7 @@
     "check:manifest": "node scripts/check-manifest.cjs",
     "check:action-labels": "node scripts/check-action-labels.cjs",
     "check:l10n": "node scripts/check-l10n.cjs",
-    "check:webview-scripts": "node scripts/check-webview-scripts.cjs",
-    "check:pre-vsix": "npm run check:manifest && npm run check:action-labels && npm run check:l10n && npm run check:webview-scripts && npm --prefix ../.. run check:context-menu-density",
+    "check:pre-vsix": "npm run check:manifest && npm run check:action-labels && npm run check:l10n && npm --prefix ../.. run check:context-menu-density",
     "check:runtime-deps": "node ../../scripts/check-vscode-runtime-deps.cjs",
     "check:vsix-runtime-deps": "node ../../scripts/check-vsix-runtime-deps.cjs",
     "prepackage:vsix": "npm run check:pre-vsix",

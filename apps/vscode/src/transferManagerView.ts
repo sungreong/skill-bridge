@@ -11,8 +11,6 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
   const nonce = createWebviewNonce();
   const initial = JSON.stringify(plan).replace(/</g, "\\u003c");
   const reviewInitial = JSON.stringify(buildTransferReviewMeta(plan)).replace(/</g, "\\u003c");
-  const workspaceToCentralTitle = JSON.stringify(localize("Workspace <span class=\"arrow\">→</span> Save to Central")).replace(/</g, "\\u003c");
-  const centralToWorkspaceTitle = JSON.stringify(localize("Central <span class=\"arrow\">→</span> Bring to Workspace")).replace(/</g, "\\u003c");
   const isKo = language === "ko";
   return `<!doctype html>
 <html lang="${language}">
@@ -22,15 +20,11 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${localize("Review Changes")}</title>
   <style>
-    /* Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V4 */
-    /* Hallmark · macrostructure: Workbench · tone: utilitarian technical · anchor hue: VS Code semantic accent */
     ${renderWebviewCommonStyles()}
     html, body { height: 100%; overflow: clip; }
     body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); background: var(--vscode-editor-background); margin: 0; }
-    .wrap { padding: 8px 10px; display: grid; gap: 6px; height: 100vh; height: 100dvh; box-sizing: border-box; grid-template-areas: "head" "error" "direction" "review" "toolbar" "table" "foot"; grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto; }
+    .wrap { padding: 8px 10px; display: grid; gap: 6px; height: 100vh; height: 100dvh; box-sizing: border-box; grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "direction" "review" "toolbar" "table" "foot"; grid-template-rows: auto auto auto auto minmax(0, 1fr) auto; container-type: size; container-name: review; }
     .head { grid-area: head; }
-    .fatal-error { grid-area: error; border: 1px solid var(--vscode-inputValidation-errorBorder, var(--sb-danger)); border-radius: 6px; padding: 8px 10px; color: var(--vscode-inputValidation-errorForeground, var(--vscode-foreground)); background: var(--vscode-inputValidation-errorBackground, var(--vscode-editor-background)); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .fatal-error[hidden] { display: none; }
     .direction-panel { grid-area: direction; }
     .review-panel { grid-area: review; }
     .toolbar { grid-area: toolbar; }
@@ -58,10 +52,10 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
     .review-row > .review-strip { flex: 1 1 420px; }
     .review-strip strong { margin-right: 2px; }
     .review-note { color: var(--vscode-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 180px; flex: 1 1 240px; }
-    .risk-chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; border: 1px solid var(--vscode-panel-border); padding: 1px 7px; font-size: 11px; white-space: nowrap; }
-    .risk-high { border-color: var(--sb-danger); color: var(--sb-danger); }
-    .risk-medium { border-color: var(--sb-warning); color: var(--sb-warning); }
-    .risk-low { border-color: var(--sb-success); color: var(--sb-success); }
+    .risk-chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; border: 1px solid var(--vscode-panel-border); padding: 1px 7px; font-size: 11px; white-space: nowrap; background: color-mix(in oklab, var(--vscode-editor-background) 84%, var(--vscode-foreground) 16%); color: var(--vscode-foreground); }
+    .risk-high { border-color: color-mix(in oklab, var(--sb-danger) 42%, var(--vscode-panel-border) 58%); background: color-mix(in oklab, var(--sb-danger) 18%, var(--vscode-editor-background) 82%); }
+    .risk-medium { border-color: color-mix(in oklab, var(--sb-warning) 42%, var(--vscode-panel-border) 58%); background: color-mix(in oklab, var(--sb-warning) 18%, var(--vscode-editor-background) 82%); }
+    .risk-low { border-color: color-mix(in oklab, var(--sb-success) 42%, var(--vscode-panel-border) 58%); background: color-mix(in oklab, var(--sb-success) 18%, var(--vscode-editor-background) 82%); }
     .risk-tags { display: flex; flex-wrap: wrap; gap: 4px; max-width: 360px; }
     .asset-details { border-top: 1px solid var(--vscode-panel-border); padding-top: 4px; }
     .asset-details summary { cursor: pointer; color: var(--vscode-descriptionForeground); font-size: 12px; user-select: none; }
@@ -74,33 +68,24 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
     .asset-row .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .asset-row .line { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; font-size: 11px; }
     .asset-empty { color: var(--vscode-descriptionForeground); font-size: 12px; padding: 4px 0; }
-    .recommend-apply { color: var(--sb-success); border-color: var(--sb-success); }
-    .recommend-inspect { color: var(--sb-warning); border-color: var(--sb-warning); }
-    .recommend-skip { color: var(--sb-danger); border-color: var(--sb-danger); }
+    .recommend-apply { color: var(--vscode-foreground); border-color: color-mix(in oklab, var(--sb-success) 42%, var(--vscode-panel-border) 58%); background: color-mix(in oklab, var(--sb-success) 18%, var(--vscode-editor-background) 82%); }
+    .recommend-inspect { color: var(--vscode-foreground); border-color: color-mix(in oklab, var(--sb-warning) 42%, var(--vscode-panel-border) 58%); background: color-mix(in oklab, var(--sb-warning) 18%, var(--vscode-editor-background) 82%); }
+    .recommend-skip { color: var(--vscode-foreground); border-color: color-mix(in oklab, var(--sb-danger) 42%, var(--vscode-panel-border) 58%); background: color-mix(in oklab, var(--sb-danger) 18%, var(--vscode-editor-background) 82%); }
     .toolbar { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-    .toolbar input, .toolbar select { background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); border-radius: 4px; padding: 4px 7px; min-height: 30px; font: inherit; }
-    .toolbar input:hover, .toolbar select:hover { border-color: var(--vscode-focusBorder, var(--vscode-input-border)); }
-    .toolbar input:focus-visible, .toolbar select:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid var(--sb-accent); outline-offset: 1px; }
-    .toolbar input:disabled, .toolbar select:disabled { opacity: .55; cursor: not-allowed; }
+    .toolbar input { background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); border-radius: var(--sb-radius, 7px); padding: 4px 8px; min-height: 28px; font: inherit; }
+    .toolbar input:hover { border-color: var(--vscode-focusBorder, var(--vscode-input-border)); }
+    .toolbar input:focus-visible, .sb-dropdown > summary:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid var(--sb-accent); outline-offset: 1px; }
+    .toolbar input:disabled { opacity: .55; cursor: not-allowed; }
     .toolbar input { flex: 1 1 280px; min-width: 200px; }
+    .toolbar .sb-dropdown { flex: 0 0 auto; }
     .selection-count { margin-inline-start: auto; color: var(--vscode-descriptionForeground); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .selection-count b { color: var(--vscode-foreground); }
-    .table-wrap { border: 1px solid var(--vscode-panel-border); border-radius: 6px; overflow: auto; min-height: 160px; scrollbar-gutter: stable; }
+    .table-wrap { border: 1px solid var(--vscode-panel-border); border-radius: 6px; overflow: auto; min-height: 0; scrollbar-gutter: stable; }
     table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 12px; }
     thead { background: var(--vscode-sideBar-background); }
     thead th { position: sticky; top: 0; z-index: 1; background: var(--vscode-sideBar-background); white-space: nowrap; }
     th, td { padding: 5px 7px; border-bottom: 1px solid var(--vscode-panel-border); text-align: left; }
     tbody tr:hover { background: var(--vscode-list-hoverBackground); }
-    tbody tr.group-row td { background: var(--vscode-sideBar-background); border-top: 1px solid var(--vscode-panel-border); }
-    tbody tr.group-row:first-child td { border-top: 0; }
-    .group-row .path-main { font-weight: 800; }
-    .group-row .path-sub { color: var(--vscode-descriptionForeground); }
-    .group-select { display: inline-flex; align-items: center; gap: 4px; }
-    .expand-toggle { width: 22px; min-width: 22px; height: 22px; padding: 0; border: 0; color: var(--vscode-foreground); background: transparent; cursor: pointer; border-radius: 3px; }
-    .expand-toggle:hover { background: var(--vscode-toolbar-hoverBackground); }
-    .expand-toggle:focus-visible { outline: 2px solid var(--sb-accent); outline-offset: 1px; }
-    .file-row .item-cell { padding-inline-start: 30px; position: relative; }
-    .file-row .item-cell::before { content: "└"; position: absolute; inset-inline-start: 12px; color: var(--vscode-descriptionForeground); }
     .status-added { color: var(--sb-success); }
     .status-removed { color: var(--sb-danger); }
     .status-modified { color: var(--sb-warning); }
@@ -113,7 +98,7 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
     .row-action { min-height: 26px; padding-block: 2px; font-size: 12px; white-space: nowrap; }
     .action-empty { display: inline-block; min-width: 32px; color: var(--vscode-descriptionForeground); text-align: center; }
     .foot { position: sticky; bottom: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 7px 2px 0; border-top: 1px solid var(--vscode-panel-border); background: var(--vscode-editor-background); }
-    .foot-copy { min-width: 0; display: grid; gap: 3px; }
+    .foot-copy { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
     .impact-summary { color: var(--vscode-foreground); font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
     .feedback.sb-status-bar { border: 0; border-radius: 0; padding: 0; font-size: 11px; }
     .feedback.warn { color: var(--sb-warning); }
@@ -122,8 +107,19 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
     .foot-actions .sb-button { padding-inline: 12px; font-weight: 700; white-space: nowrap; }
     .sb-button:active:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-activeSelectionBackground)); }
     .sb-button-primary:active:not(:disabled) { background: var(--vscode-button-hoverBackground); }
+    .wrap[data-height="short"], .wrap[data-height="tiny"] { gap: 4px; padding: 6px 8px; }
+    .wrap[data-height="short"] .review-note, .wrap[data-height="tiny"] .review-note,
+    .wrap[data-height="short"] .meta, .wrap[data-height="tiny"] .meta { display: none; }
+    .wrap[data-height="short"] .direction-panel, .wrap[data-height="tiny"] .direction-panel { padding: 4px 6px; gap: 4px; }
+    .wrap[data-height="short"] .head h2, .wrap[data-height="tiny"] .head h2 { font-size: 14px; }
+    .wrap[data-height="short"] .asset-strip { max-height: 72px; }
+    .wrap[data-height="tiny"] .asset-details { display: none; }
+    .wrap[data-height="tiny"] .review-panel { padding-block: 2px; }
+    .wrap[data-height="tiny"] .selection-count { display: none; }
+    .wrap[data-width="narrow"][data-height="short"] .foot,
+    .wrap[data-width="narrow"][data-height="tiny"] .foot { grid-template-columns: minmax(0, 1fr); }
     @media (pointer: coarse) {
-      .sb-button, .toolbar input, .toolbar select { min-height: 44px; }
+      .sb-button, .toolbar input, .sb-dropdown > summary { min-height: 44px; }
     }
     @media (max-width: 60rem) {
       .direction-panel { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
@@ -131,7 +127,7 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
       .scope-chip { max-width: 100%; }
       .scope-line { grid-column: 1 / -1; }
       .change-summary { justify-self: start; }
-      .foot { grid-template-columns: 1fr; }
+      .foot { grid-template-columns: minmax(0, 1fr); }
       .foot-actions { justify-content: stretch; }
       .foot-actions .sb-button { flex: 1 1 0; }
     }
@@ -144,7 +140,7 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
       .review-note { min-width: 100%; white-space: normal; }
       .toolbar input { min-width: 100%; }
       .selection-count { margin-inline-start: 0; flex: 1 1 100%; }
-      .toolbar .sb-button { flex: 1 1 calc(50% - 3px); }
+      .toolbar .sb-button { flex: 0 1 auto; }
       table, tbody { display: block; width: 100%; min-width: 0; }
       thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
       tbody { display: grid; gap: 6px; padding: 6px; }
@@ -161,14 +157,62 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
       .status-cell::before, .review-cell::before, .time-cell::before { content: attr(data-label) ": "; color: var(--vscode-descriptionForeground); font-weight: 400; }
       .path-main, .path-sub { max-width: 100%; }
       .risk-tags { display: inline-flex; max-width: 100%; vertical-align: middle; }
-      .foot-actions { flex-direction: column-reverse; }
-      .foot-actions .sb-button { width: 100%; min-height: 40px; }
+      .foot-actions { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); }
+      .foot-actions .sb-button { min-width: 0; width: auto; }
       .impact-summary { white-space: normal; }
+    }
+    .table-wrap, .foot, .review-panel, .toolbar { min-width: 0; }
+    .table-wrap:focus-visible, select:focus-visible { outline: 1px solid var(--sb-accent); outline-offset: -1px; }
+    .toolbar select { padding: 3px 6px; min-height: 28px; border-radius: var(--sb-radius); }
+    tbody tr:has(input:checked) { background: var(--vscode-list-inactiveSelectionBackground); color: var(--vscode-list-inactiveSelectionForeground, var(--vscode-foreground)); }
+    tbody tr:focus-within { outline: 1px solid var(--sb-accent); outline-offset: -1px; }
+    .row-select input { width: 16px; height: 16px; margin: 0; vertical-align: middle; }
+    .feedback.sb-status-bar { overflow-wrap: anywhere; }
+    .feedback.error { white-space: normal; }
+    .empty-row { display: table-row; }
+    .empty-row td { padding: 16px; color: var(--vscode-descriptionForeground); }
+    @media (min-width: 641px) and (max-width: 1120px) {
+      .time-cell, th.source-time, th.target-time { display: none; }
+      .path-main, .path-sub { max-width: 32vw; }
+      .risk-tags { max-width: 20vw; }
+    }
+    @media (max-width: 640px), (max-height: 520px) {
+      .wrap { gap: 4px; padding: 5px 7px; }
+      .head, .review-note, .meta { display: none; }
+      .direction-panel { display: flex; flex-wrap: wrap; padding: 4px 6px; gap: 4px; }
+      .direction-title { flex: 1 1 auto; font-weight: 650; }
+      .scope-line { order: 2; flex: 1 1 100%; flex-wrap: nowrap; white-space: nowrap; }
+      .scope-chip { min-width: 0; }
+      .toolbar input, .toolbar select { min-width: 0; flex: 1 1 38%; }
+      .toolbar .sb-button { padding-inline: 6px; font-size: 12px; }
+      .selection-count, .wrap[data-height="tiny"] .selection-count { display: inline; flex: 0 0 auto; }
+      .foot { padding-top: 4px; gap: 4px; }
+      .foot-actions .sb-button { min-height: 28px; padding-inline: 6px; }
+      .review-row > .review-strip { flex: 1 1 auto; }
+      .review-strip strong { display: none; }
+      .review-panel { padding-block: 3px; }
+      .asset-strip { max-height: 12vh; }
+      .path-sub { white-space: normal; }
+      .risk-chip { white-space: normal; overflow-wrap: anywhere; }
+    }
+    @media (max-height: 480px) {
+      .review-panel, .change-summary { display: none; }
+      .feedback.sb-status-bar:not(.error):not(.warn) { white-space: nowrap; }
+      .impact-summary { white-space: nowrap; }
+    }
+    @media (max-width: 450px) {
+      .change-summary { display: none; }
+      .review-row { justify-content: space-between; }
+      .risk-chip { padding-inline: 4px; }
+      .toolbar { gap: 3px; }
+      .toolbar .sb-button { flex: 1 1 auto; }
+      .path-main { white-space: normal; overflow-wrap: anywhere; }
+      .foot-actions .sb-button { white-space: normal; }
     }
   </style>
 </head>
 <body>
-  <div class="wrap sb-root">
+  <div class="wrap sb-root" data-width="medium" data-height="regular">
     <div class="head sb-topbar">
       <h2 style="margin:0;">${localize("Review Changes")}</h2>
       <div class="meta">
@@ -176,7 +220,6 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
         <span id="repoLabel"></span>
       </div>
     </div>
-    <div id="fatalError" class="fatal-error" role="alert" aria-live="assertive" hidden></div>
     <div id="directionPanel" class="direction-panel">
       <div id="directionTitle" class="direction-title"></div>
       <div class="scope-line">
@@ -201,7 +244,7 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
       </details>
     </div>
     <div class="toolbar sb-toolbar">
-      <input id="search" aria-label="${localize("Search skill or file path")}" placeholder="${localize("Search skill or file path…")}" />
+      <input type="search" id="search" aria-label="${localize("Search skill or file path")}" placeholder="${localize("Search skill or file path…")}" />
       <select id="statusFilter" aria-label="${localize("Change status filter")}">
         <option value="">${localize("All statuses")}</option>
         <option value="added">${localize("New")}</option>
@@ -209,12 +252,12 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
         <option value="modified">${localize("Modified")}</option>
         <option value="typeChanged">${localize("Type conflict")}</option>
       </select>
-      <span class="selection-count">${localize("Selected")} <b id="sumSelectedApply">0</b> ${localize("skills")} · <b id="sumSelectedFiles">0</b> ${localize("files")}</span>
-      <button id="bulkSelectAll" class="sb-button">${localize("Select All")}</button>
+      <span class="selection-count">${localize("Selected")} <b id="sumSelectedApply">0</b></span>
+      <button id="bulkSelectAll" class="sb-button">${localize("Select visible")}</button>
       <button id="bulkConflict" class="sb-button">${localize("Select Changes")}</button>
       <button id="refreshPlan" class="sb-button sb-button-ghost">${localize("Refresh")}</button>
     </div>
-    <div class="table-wrap">
+    <div class="table-wrap" role="region" tabindex="0" aria-label="${localize("Review Changes")}">
       <table>
         <thead>
           <tr>
@@ -233,7 +276,7 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
     <div class="foot">
       <div class="foot-copy">
         <div class="impact-summary" id="predictText">${localize("Expected result: create 0 / overwrite 0 / delete 0")}</div>
-        <div id="feedback" class="feedback sb-status-bar info" aria-live="polite">${localize("Select changes, then review the expected result.")}</div>
+        <div id="feedback" role="status" class="feedback status-bar sb-status-bar info" aria-live="polite">${localize("Select changes, then review the expected result.")}</div>
       </div>
       <div class="foot-actions">
         <button id="cancelBtn" class="sb-button sb-button-ghost">${localize("Cancel")}</button>
@@ -242,48 +285,20 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
     </div>
   </div>
   <script nonce="${nonce}">
-    (() => {
-      const vscode = acquireVsCodeApi();
-      const errorPrefix = ${JSON.stringify(localize("Change review screen error: {0}", "{0}"))};
-      const fallbackMessage = ${JSON.stringify(localize("Unknown error"))};
-      let lastReport = "";
-      const report = (detail) => {
-        const message = String(detail?.message || fallbackMessage);
-        const line = Number(detail?.line || 0);
-        const column = Number(detail?.column || 0);
-        const location = line > 0 ? " (line " + line + (column > 0 ? ", column " + column : "") + ")" : "";
-        const reportKey = message + location;
-        if (reportKey === lastReport) return;
-        lastReport = reportKey;
-        const element = document.getElementById("fatalError");
-        if (element) {
-          element.hidden = false;
-          element.textContent = errorPrefix.replace("{0}", message + location);
-        }
-        try {
-          vscode.postMessage({ type: "clientError", payload: { message, line, column } });
-        } catch {
-          // The visible error remains available even if host messaging fails.
-        }
-      };
-      window.addEventListener("error", (event) => report({
-        message: event.message,
-        line: event.lineno,
-        column: event.colno
-      }));
-      window.addEventListener("unhandledrejection", (event) => report({
-        message: event.reason?.message || event.reason
-      }));
-      window.__skillBridgeTransferManager = { vscode, report };
-    })();
-  </script>
-  <script nonce="${nonce}">
     ${renderWebviewClientCommonScript()}
-    const vscode = window.__skillBridgeTransferManager.vscode;
+    const vscode = acquireVsCodeApi();
     const state = ${initial};
     const reviewMeta = ${reviewInitial};
     const language = ${JSON.stringify(language)};
-    vscode.postMessage({ type: "initPlan" });
+    const root = document.querySelector(".sb-root");
+    const canSelect = it => !it.summaryOnly && it.status !== "same";
+    const itemsByKey = new Map(state.items.map(it => [it.key, it]));
+    state.items.forEach(it => { if (!canSelect(it)) it.selected = false; });
+    function request(type, payload) {
+      if (window.SkillBridgeWebview.postOnceWhileBusy(vscode, { type, payload }, { root })) {
+        setFeedback(t("Working..."), "info");
+      }
+    }
     const ui = {
       rows: document.getElementById("rows"),
       search: document.getElementById("search"),
@@ -291,7 +306,6 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
       sumAdded: document.getElementById("sumAdded"),
       sumChanged: document.getElementById("sumChanged"),
       sumSelectedApply: document.getElementById("sumSelectedApply"),
-      sumSelectedFiles: document.getElementById("sumSelectedFiles"),
       reviewStrip: document.getElementById("reviewStrip"),
       assetSummary: document.getElementById("assetSummary"),
       assetStrip: document.getElementById("assetStrip"),
@@ -322,16 +336,8 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
       return normalized;
     }
     function getDisplayPath(it){
-      const base = getSkillFolderName(it.relativePath);
-      if (it.entryKind === "folder") return it.tool + " / " + base;
-      const fileName = String(it.relativePath || "").replaceAll("\\\\", "/").split("/").pop() || "";
-      return fileName ? (it.tool + " / " + base + " / " + fileName) : (it.tool + " / " + base);
-    }
-    function getChildDisplayPath(it){
-      const normalized = String(it.relativePath || "").replaceAll("\\\\", "/");
-      const parts = normalized.split("/").filter(Boolean);
-      const skillIndex = parts.indexOf("skills");
-      return skillIndex >= 0 ? parts.slice(skillIndex + 2).join("/") || getSkillFolderName(normalized) : normalized;
+      const parts = String(it.relativePath).split("/");
+      return [it.tool, ...parts.slice(parts[0] === "skills" ? 1 : 0)].join(" / ");
     }
     function getEntryKindLabel(kind){
       if (kind === "folder") return t("folder");
@@ -386,106 +392,6 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
       if (it.status === "typeChanged") return t("Type mismatch (file/folder)");
       return t("Both sides match");
     }
-    function getStatsBaseItems(items){
-      const files = items.filter(it => it.entryKind === "file");
-      return files.length > 0 ? files : items;
-    }
-    const expandedGroups = new Set();
-    function buildSkillGroups(items){
-      const groups = new Map();
-      for (const it of items) {
-        const folder = getSkillFolderName(it.relativePath);
-        const key = it.tool + "::" + folder;
-        const group = groups.get(key) || { key, tool: it.tool, folder, items: [], folderItems: [], files: [] };
-        group.items.push(it);
-        if (it.entryKind === "folder") group.folderItems.push(it);
-        else group.files.push(it);
-        groups.set(key, group);
-      }
-      return Array.from(groups.values()).map(group => {
-        group.folderItems.sort((left, right) => left.relativePath.length - right.relativePath.length || left.relativePath.localeCompare(right.relativePath));
-        group.files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
-        group.primaryFolder = group.folderItems[0] || null;
-        return group;
-      }).sort((left, right) => left.tool.localeCompare(right.tool) || left.folder.localeCompare(right.folder));
-    }
-    function groupBaseItems(group){
-      return group.files.length > 0 ? group.files : group.primaryFolder ? [group.primaryFolder] : [];
-    }
-    function summarizeGroupStatus(group){
-      const statuses = new Set(groupBaseItems(group).map(it => it.status));
-      if (statuses.has("typeChanged")) return "typeChanged";
-      if (statuses.has("modified")) return "modified";
-      if (statuses.has("added") && statuses.has("removed")) return "modified";
-      if (statuses.has("added")) return "added";
-      if (statuses.has("removed")) return "removed";
-      return "same";
-    }
-    function groupSelection(group){
-      if (group.primaryFolder?.selected) return { checked: true, indeterminate: false };
-      const selectable = groupBaseItems(group).filter(it => it.status !== "same");
-      const selected = selectable.filter(it => it.selected).length;
-      return {
-        checked: selectable.length > 0 && selected === selectable.length,
-        indeterminate: selected > 0 && selected < selectable.length
-      };
-    }
-    function setGroupSelected(group, selected){
-      for (const it of group.items) it.selected = selected && it.status !== "same";
-    }
-    function syncGroupParentSelection(group){
-      for (const folder of group.folderItems) folder.selected = false;
-      const selectableFiles = group.files.filter(it => it.status !== "same");
-      if (group.primaryFolder && selectableFiles.length > 0 && selectableFiles.every(it => it.selected)) {
-        group.primaryFolder.selected = true;
-      }
-    }
-    function selectedReviewItems(groups){
-      return groups.flatMap(group => {
-        const selectedFiles = group.files.filter(it => it.selected && it.status !== "same");
-        if (selectedFiles.length > 0) return selectedFiles;
-        return group.primaryFolder?.selected && group.primaryFolder.status !== "same" ? [group.primaryFolder] : [];
-      });
-    }
-    function groupSeverity(group, selectedOnly = false){
-      const candidates = groupBaseItems(group).filter(it => !selectedOnly || it.selected || group.primaryFolder?.selected);
-      const severities = candidates.map(it => getReview(it).severity);
-      return severities.includes("high") ? "high" : severities.includes("medium") ? "medium" : "low";
-    }
-    function groupRiskCounts(groups){
-      return groups.reduce((counts, group) => {
-        if (!groupSelection(group).checked && !groupSelection(group).indeterminate) return counts;
-        const severity = groupSeverity(group, true);
-        counts[severity] += 1;
-        return counts;
-      }, { high: 0, medium: 0, low: 0 });
-    }
-    function latestGroupTime(group, field){
-      const timestamps = groupBaseItems(group).map(it => Date.parse(it[field] || "")).filter(Number.isFinite);
-      return timestamps.length > 0 ? new Date(Math.max(...timestamps)).toISOString() : null;
-    }
-    function filteredGroups(){
-      const q = ui.search.value.trim().toLowerCase();
-      const status = ui.status.value;
-      return buildSkillGroups(state.items).filter(group => {
-        const baseItems = groupBaseItems(group);
-        const statusMatch = !status || baseItems.some(it => it.status === status);
-        const searchMatch = !q
-          || (group.tool + " / " + group.folder).toLowerCase().includes(q)
-          || group.items.some(it => String(it.relativePath).toLowerCase().includes(q));
-        return statusMatch && searchMatch;
-      });
-    }
-    function visibleGroupFiles(group){
-      const q = ui.search.value.trim().toLowerCase();
-      const status = ui.status.value;
-      if (!expandedGroups.has(group.key) && !q && !status) return [];
-      return group.files.filter(it => {
-        if (status && it.status !== status) return false;
-        if (q && !String(it.relativePath).toLowerCase().includes(q) && !(group.tool + " / " + group.folder).toLowerCase().includes(q)) return false;
-        return true;
-      });
-    }
     function buildAssetSummaries(items){
       const groups = new Map();
       for (const it of items) {
@@ -533,91 +439,41 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
         return a.key.localeCompare(b.key);
       });
     }
-    function syncMasterToggle(){
-      const visible = filteredGroups().filter(group => summarizeGroupStatus(group) !== "same");
+    function syncMasterToggle(visible){
       const master = document.getElementById("toggleAllRows");
       if (!(master instanceof HTMLInputElement)) return;
+      master.disabled = visible.length === 0;
       if (visible.length === 0) {
         master.checked = false;
         master.indeterminate = false;
         return;
       }
-      const states = visible.map(groupSelection);
-      const selected = states.filter(item => item.checked).length;
+      const selected = visible.filter(it => it.selected).length;
       master.checked = selected === visible.length;
-      master.indeterminate = states.some(item => item.indeterminate) || (selected > 0 && selected < visible.length);
+      master.indeterminate = selected > 0 && selected < visible.length;
     }
-    function syncRenderedGroupToggles(){
-      const groups = buildSkillGroups(state.items);
-      ui.rows.querySelectorAll('input[data-kind="toggle-group"]').forEach(input => {
-        if (!(input instanceof HTMLInputElement)) return;
-        const group = groups.find(item => item.key === input.dataset.groupKey);
-        if (!group) return;
-        const selection = groupSelection(group);
-        input.checked = selection.checked;
-        input.indeterminate = selection.indeterminate;
+    function filtered(){
+      const q = ui.search.value.trim().toLowerCase();
+      const s = ui.status.value;
+      return state.items.filter(it => {
+        if (s && it.status !== s) return false;
+        const displayPath = getDisplayPath(it).toLowerCase();
+        if (q && !(displayPath.includes(q) || it.relativePath.toLowerCase().includes(q))) return false;
+        return true;
       });
-    }
-    function renderGroupRows(group){
-      const status = summarizeGroupStatus(group);
-      const statusLabel = getStatusLabel(status);
-      const statusClass = getStatusClass(status);
-      const selection = groupSelection(group);
-      const checked = selection.checked ? "checked" : "";
-      const expanded = expandedGroups.has(group.key) || !!ui.search.value.trim() || !!ui.status.value;
-      const changedFiles = group.files.filter(it => it.status !== "same").length;
-      const detail = group.files.length > 0
-        ? t("Changed ") + changedFiles + " " + t("files")
-        : t("Folder-level apply");
-      const severity = groupSeverity(group);
-      const severityLabel = severity === "high" ? t("High") : severity === "medium" ? t("Medium") : t("Low");
-      const summaryKeys = group.items.map(it => it.key);
-      const expandControl = group.files.length > 0
-        ? '<button class="expand-toggle" data-kind="toggle-expand" data-group-key="' + esc(group.key) + '" aria-expanded="' + String(expanded) + '" title="' + esc(expanded ? t("Collapse skill details") : t("Expand skill details")) + '">' + (expanded ? "▾" : "▸") + '</button>'
-        : '<span class="expand-toggle" aria-hidden="true"></span>';
-      const actionHtml = status === "same"
-        ? '<span class="action-empty" title="' + esc(t("No differences")) + '">—</span>'
-        : '<button class="row-action sb-button" data-kind="diff-folder-summary" data-tool="' + esc(group.tool) + '" data-folder="' + esc(group.folder) + '" data-summary-keys="' + esc(summaryKeys.join(",")) + '">' + esc(t("Summary Diff")) + '</button>';
-      const sourceTime = latestGroupTime(group, "srcMtime");
-      const targetTime = latestGroupTime(group, "dstMtime");
-      const groupRow = \`<tr class="group-row" data-group-key="\${esc(group.key)}" aria-level="1">
-        <td class="row-select"><span class="group-select">\${expandControl}<input type="checkbox" aria-label="\${esc(group.tool + " / " + group.folder + t(" select"))}" data-kind="toggle-group" data-group-key="\${esc(group.key)}" \${checked}></span></td>
-        <td class="item-cell" title="\${esc(group.tool + " / " + group.folder)}"><span class="path-main">📁 \${esc(group.tool)} / \${esc(group.folder)}</span><span class="path-sub">\${esc(detail)}</span></td>
-        <td class="status-cell change-code \${esc(statusClass)}" data-label="\${esc(t("Status"))}">\${esc(statusLabel)}</td>
-        <td class="review-cell" data-label="\${esc(t("Review"))}"><div class="risk-tags"><span class="risk-chip risk-\${esc(severity)}">\${esc(severityLabel)}</span><span class="risk-chip">\${esc(detail)}</span></div></td>
-        <td class="time-cell source-time" data-label="\${esc(t("Source"))}" title="\${esc(sourceTime ?? "-")}">\${esc(fmtDate(sourceTime))}</td>
-        <td class="time-cell target-time" data-label="\${esc(t("Target"))}" title="\${esc(targetTime ?? "-")}">\${esc(fmtDate(targetTime))}</td>
-        <td class="action-cell">\${actionHtml}</td>
-      </tr>\`;
-      const fileRows = visibleGroupFiles(group).map(it => {
-        const fileChecked = it.selected ? "checked" : "";
-        const fileStatusLabel = getStatusLabel(it.status);
-        const fileStatusClass = getStatusClass(it.status);
-        const fileAction = it.status === "same"
-          ? '<span class="action-empty" title="' + esc(t("No differences")) + '">—</span>'
-          : '<button class="row-action sb-button" data-kind="diff" data-key="' + esc(it.key) + '">' + esc(t("View Diff")) + '</button>';
-        return \`<tr class="file-row" data-parent-group="\${esc(group.key)}" aria-level="2">
-          <td class="row-select"><input type="checkbox" aria-label="\${esc(getChildDisplayPath(it) + t(" select"))}" data-kind="toggle-file" data-key="\${esc(it.key)}" \${fileChecked} \${it.status === "same" ? "disabled" : ""}></td>
-          <td class="item-cell" title="\${esc(it.relativePath)} | \${esc(it.src)} -> \${esc(it.dst)}"><span class="path-main">\${esc(getChildDisplayPath(it))}</span><span class="path-sub">\${esc(getDecisionText(it))}</span></td>
-          <td class="status-cell change-code \${esc(fileStatusClass)}" data-label="\${esc(t("Status"))}">\${esc(fileStatusLabel)}</td>
-          <td class="review-cell" data-label="\${esc(t("Review"))}">\${renderRiskTags(it)}</td>
-          <td class="time-cell source-time" data-label="\${esc(t("Source"))}" title="\${esc(it.srcMtime ?? "-")}">\${esc(fmtDate(it.srcMtime))}</td>
-          <td class="time-cell target-time" data-label="\${esc(t("Target"))}" title="\${esc(it.dstMtime ?? "-")}">\${esc(fmtDate(it.dstMtime))}</td>
-          <td class="action-cell">\${fileAction}</td>
-        </tr>\`;
-      }).join("");
-      return groupRow + fileRows;
     }
     function setFeedback(message, tone){
       ui.feedback.textContent = message;
-      ui.feedback.className = "feedback sb-status-bar " + (tone || "info");
+      ui.feedback.title = message;
+      ui.feedback.className = "feedback status-bar sb-status-bar " + (tone || "info");
     }
-    function render(){
+    function renderHeader(){
       const isExport = state.mode === "workspaceToCentral";
       ui.directionPanel.className = "direction-panel" + (isExport ? "" : " import");
+      const directionArrow = '<span class="arrow">→</span>';
       ui.directionTitle.innerHTML = isExport
-        ? ${workspaceToCentralTitle}
-        : ${centralToWorkspaceTitle};
+        ? t("Workspace {0} Save to Central", directionArrow)
+        : t("Central {0} Bring to Workspace", directionArrow);
       const scope = state.scopeContext || { type: "all", label: isExport ? t("All Workspace") : t("All Central"), count: 0, expandable: false };
       ui.scopeLabel.textContent = scope.label || (isExport ? t("All Workspace") : t("All Central"));
       ui.scopeLabel.className = "scope-chip" + (scope.type === "all" ? "" : " locked");
@@ -625,27 +481,22 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
       ui.expandScopeBtn.style.display = scope.expandable ? "" : "none";
       ui.groupLabel.textContent = state.groupContext ? (t("Group: ") + state.groupContext.name) : "";
       ui.repoLabel.textContent = state.repoContext ? (t("Repo: ") + state.repoContext.repo) : "";
-      const baseSummaryItems = getStatsBaseItems(state.items);
+      ui.scopeLabel.title = ui.scopeLabel.textContent;
+      const baseSummaryItems = state.items.filter(canSelect);
       const added = baseSummaryItems.filter(it => it.status === "added").length;
       const modified = baseSummaryItems.filter(it => it.status === "modified").length;
       const typeChanged = baseSummaryItems.filter(it => it.status === "typeChanged").length;
-      const skillGroups = buildSkillGroups(state.items);
-      const selectedGroups = skillGroups.filter(group => {
-        const selection = groupSelection(group);
-        return selection.checked || selection.indeterminate;
-      });
-      const selectedItems = selectedReviewItems(skillGroups);
-      const selectedCount = selectedGroups.length;
-      const selectedFileCount = selectedItems.filter(it => it.entryKind === "file").length;
-      const selectedBaseItems = getStatsBaseItems(selectedItems);
-      const predictedCreate = selectedBaseItems.filter(it => it.status === "added").length;
-      const predictedOverwrite = selectedBaseItems.filter(it => it.status === "modified" || it.status === "typeChanged").length;
-      const predictedDelete = selectedBaseItems.filter(it => it.status === "removed").length;
-      const riskCounts = groupRiskCounts(skillGroups);
       ui.sumAdded.textContent = String(added);
       ui.sumChanged.textContent = String(modified + typeChanged);
+    }
+    function renderSelection(list){
+      const selectedItems = state.items.filter(it => it.selected);
+      const selectedCount = selectedItems.length;
+      const predictedCreate = selectedItems.filter(it => it.status === "added").length;
+      const predictedOverwrite = selectedItems.filter(it => it.status === "modified" || it.status === "typeChanged").length;
+      const predictedDelete = selectedItems.filter(it => it.status === "removed").length;
+      const riskCounts = getRiskCounts(selectedItems);
       ui.sumSelectedApply.textContent = String(selectedCount);
-      ui.sumSelectedFiles.textContent = String(selectedFileCount);
       ui.reviewStrip.innerHTML = '<strong>' + esc(t("Change risk summary")) + '</strong>'
         + '<span class="risk-chip risk-high">' + esc(t("High ")) + riskCounts.high + '</span>'
         + '<span class="risk-chip risk-medium">' + esc(t("Medium ")) + riskCounts.medium + '</span>'
@@ -665,31 +516,51 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
         applyButton.disabled = selectedCount === 0;
         applyButton.title = selectedCount === 0 ? t("Select items to apply first.") : t("Apply selected changes.");
       }
-      ui.rows.innerHTML = filteredGroups().map(renderGroupRows).join("");
-      if (selectedCount === 0) {
+      const hidden = selectedCount - list.filter(it => it.selected).length;
+      if (hidden) {
+        setFeedback(t("{0} selected items are hidden by filters and will also be applied.", hidden), "warn");
+      } else if (!selectedCount) {
         setFeedback(t("No rows selected. Nothing will be copied in the current state."), "warn");
       } else {
-        setFeedback(t("{0} selected skill(s) · {1} file(s) will be applied. Check the expected result before applying.", selectedCount, selectedFileCount), "info");
+        setFeedback(selectedCount + t(" selected rows will be applied. Check the expected result before applying."), "info");
       }
-      syncRenderedGroupToggles();
-      syncMasterToggle();
-      vscode.postMessage({ type: "filterChanged", payload: { status: ui.status.value, search: ui.search.value } });
+      const visible = list.filter(canSelect);
+      syncMasterToggle(visible);
+      const bulk = document.getElementById("bulkSelectAll");
+      bulk.disabled = !visible.length;
+      bulk.textContent = visible.length && visible.every(it => it.selected) ? t("Clear visible") : t("Select visible");
+      document.getElementById("bulkConflict").disabled = !visible.length;
+    }
+    function render(){
+      const list = filtered();
+      renderSelection(list);
+      ui.rows.innerHTML = list.map(it => {
+        const checked = it.selected ? "checked" : "";
+        const isSame = it.status === "same";
+        const displayPath = getDisplayPath(it);
+        const statusLabel = getStatusLabel(it.status);
+        const statusClass = getStatusClass(it.status);
+        const actionKind = it.summaryOnly ? "diff-folder-summary" : "diff";
+        const diffLabel = it.summaryOnly ? t("Summary Diff") : t("View Diff");
+        const actionHtml = isSame
+          ? '<span class="action-empty" title="' + esc(t("No differences")) + '">—</span>'
+          : '<button class="row-action sb-button" data-kind="' + esc(actionKind) + '" data-key="' + esc(it.key) + '">' + esc(diffLabel) + '</button>';
+        return \`<tr>
+          <td class="row-select">\${canSelect(it) ? '<input type="checkbox" aria-label="' + esc(displayPath + t(" select")) + '" data-kind="toggle" data-key="' + esc(it.key) + '" ' + checked + '>' : ''}</td>
+          <td class="item-cell" title="\${esc(it.relativePath)} | \${esc(it.src)} -> \${esc(it.dst)}"><span class="path-main">\${esc(displayPath)}</span> <small>[\${esc(getEntryKindLabel(it.entryKind))}]</small><span class="path-sub">\${esc(getDecisionText(it))}</span></td>
+          <td class="status-cell change-code \${esc(statusClass)}" data-label="\${esc(t("Status"))}" title="\${esc(it.status)}">\${esc(statusLabel)}</td>
+          <td class="review-cell" data-label="\${esc(t("Review"))}">\${renderRiskTags(it)}</td>
+          <td class="time-cell source-time" data-label="\${esc(t("Source"))}" title="\${esc(it.srcMtime ?? "-")}">\${esc(fmtDate(it.srcMtime))}</td>
+          <td class="time-cell target-time" data-label="\${esc(t("Target"))}" title="\${esc(it.dstMtime ?? "-")}">\${esc(fmtDate(it.dstMtime))}</td>
+          <td class="action-cell">\${actionHtml}</td>
+        </tr>\`;
+      }).join("");
+      if (!list.length) ui.rows.innerHTML = '<tr class="empty-row"><td colspan="7">' + esc(t("No items match the current filters.")) + '</td></tr>';
     }
     function setBulk(kind){
-      if (kind === "selectAll") buildSkillGroups(state.items).forEach(group => setGroupSelected(group, true));
-      if (kind === "conflict") state.items.forEach(it => { it.selected = it.status === "added" || it.status === "modified" || it.status === "typeChanged"; });
-      const afterSelected = buildSkillGroups(state.items).filter(group => {
-        const selection = groupSelection(group);
-        return selection.checked || selection.indeterminate;
-      }).length;
-      if (kind === "selectAll") {
-        setFeedback(t("Select all applied: every item is selected."), "info");
-      } else if (kind === "conflict" && afterSelected === 0) {
-        setFeedback(t("Select changes found nothing: there are no new, modified, or type-conflict items."), "warn");
-      } else {
-        setFeedback(t("Bulk action applied: ") + afterSelected + t(" selected rows"), "info");
-      }
-      vscode.postMessage({ type: "bulkAction", payload: { kind } });
+      const visible = filtered().filter(canSelect);
+      const select = !visible.every(it => it.selected);
+      for (const item of visible) item.selected = kind === "selectAll" ? select : item.status !== "removed";
       render();
     }
     ui.search.addEventListener("input", render);
@@ -697,21 +568,21 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
     document.getElementById("bulkSelectAll").addEventListener("click", () => setBulk("selectAll"));
     document.getElementById("bulkConflict").addEventListener("click", () => setBulk("conflict"));
     document.getElementById("copyReviewPrompt").addEventListener("click", () => {
-      const keys = selectedReviewItems(buildSkillGroups(state.items)).map(it => it.key);
+      const keys = state.items.filter(it => it.selected).map(it => it.key);
       if (keys.length === 0) {
         setFeedback(t("There are no items to include in the review prompt."), "warn");
         return;
       }
-      vscode.postMessage({ type: "copyReviewPrompt", payload: { selectedKeys: keys } });
+      request("copyReviewPrompt", { selectedKeys: keys });
     });
     document.getElementById("refreshPlan").addEventListener("click", () => {
       const keys = state.items.filter(it => it.selected).map(it => it.key);
       setFeedback(t("Checking file state again..."), "info");
-      vscode.postMessage({ type: "refreshPlan", payload: { selectedKeys: keys } });
+      request("refreshPlan", { selectedKeys: keys });
     });
     document.getElementById("expandScopeBtn").addEventListener("click", () => {
       setFeedback(t("Removing the scope filter and loading the full apply plan..."), "info");
-      vscode.postMessage({ type: "expandScope" });
+      request("expandScope", { selectedKeys: state.items.filter(it => it.selected).map(it => it.key) });
     });
     document.getElementById("cancelBtn").addEventListener("click", () => vscode.postMessage({ type: "cancel" }));
     document.getElementById("applyBtn").addEventListener("click", () => {
@@ -720,79 +591,37 @@ export function renderTransferManagerHtml(webview: vscode.Webview, plan: Transfe
         setFeedback(t("There are no items to apply. Select items and try again."), "warn");
         return;
       }
-      vscode.postMessage({ type: "apply", payload: { selectedKeys: keys } });
+      request("apply", { selectedKeys: keys });
     });
     ui.rows.addEventListener("change", (ev) => {
       const el = ev.target;
       if (!(el instanceof HTMLInputElement)) return;
-      if (el.dataset.kind === "toggle-group") {
-        const group = buildSkillGroups(state.items).find(item => item.key === el.dataset.groupKey);
-        if (!group) return;
-        setGroupSelected(group, el.checked);
-        vscode.postMessage({ type: "toggleItem", payload: { key: group.key, selected: el.checked } });
-      }
-      if (el.dataset.kind === "toggle-file") {
+      if (el.dataset.kind === "toggle") {
         const key = el.dataset.key || "";
-        const target = state.items.find(it => it.key === key);
-        if (!target) return;
+        const target = itemsByKey.get(key);
+        if (!target || !canSelect(target)) return;
         target.selected = el.checked;
-        const groupKey = target.tool + "::" + getSkillFolderName(target.relativePath);
-        const group = buildSkillGroups(state.items).find(item => item.key === groupKey);
-        if (group) syncGroupParentSelection(group);
-        vscode.postMessage({ type: "toggleItem", payload: { key, selected: el.checked } });
+        renderSelection(filtered());
       }
-      render();
     });
     ui.rows.addEventListener("click", (ev) => {
       const el = ev.target;
       if (!(el instanceof HTMLButtonElement)) return;
-      if (el.dataset.kind === "toggle-expand") {
-        const key = el.dataset.groupKey || "";
-        if (expandedGroups.has(key)) expandedGroups.delete(key);
-        else expandedGroups.add(key);
-        render();
-        return;
-      }
-      if (el.dataset.kind === "diff") {
-        const key = el.dataset.key || "";
-        vscode.postMessage({ type: "openDiff", payload: { key } });
-        return;
-      }
-      if (el.dataset.kind === "diff-folder-summary") {
-        const tool = el.dataset.tool || "";
-        const folder = el.dataset.folder || "";
-        const keyCsv = el.dataset.summaryKeys || "";
-        const itemKeys = keyCsv.split(",").map(v => v.trim()).filter(Boolean);
-        if (itemKeys.length === 0) {
-          setFeedback(t("This group has no diff to show."), "warn");
-          return;
-        }
-        vscode.postMessage({
-          type: "openFolderDiffSummary",
-          payload: {
-            tool,
-            relativePath: folder,
-            itemKeys
-          }
-        });
-      }
+      request(el.dataset.kind === "diff" ? "openDiff" : "openFolderDiffSummary", { key: el.dataset.key });
     });
     document.getElementById("toggleAllRows").addEventListener("change", (ev) => {
       const el = ev.target;
       if (!(el instanceof HTMLInputElement)) return;
-      filteredGroups().forEach(group => setGroupSelected(group, el.checked));
+      filtered().filter(canSelect).forEach(it => { it.selected = el.checked; });
       render();
     });
     window.addEventListener("message", (ev) => {
       const message = ev.data || {};
-      if (message.type === "promptCopied") {
-        const count = message.payload && typeof message.payload.selectedCount === "number" ? message.payload.selectedCount : 0;
-        setFeedback(t("AI review prompt copied to the clipboard. It includes ") + count + t(" selected rows."), "info");
-      }
-      if (message.type === "promptCopyFailed") {
-        setFeedback(String(message.payload?.message || t("Prompt copy failed")), "warn");
-      }
+      if (message.type !== "operationDone") return;
+      window.SkillBridgeWebview.setBusy(root, false);
+      setFeedback(message.payload.message, message.payload.tone);
     });
+    renderHeader();
     render();
   </script>
 </body>

@@ -1,4 +1,4 @@
-import { existsSync, promises as fs } from "node:fs";
+import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { GLOBAL_WORKSPACE_ID, GLOBAL_WORKSPACE_NAME, TOOL_PATHS } from "./constants";
@@ -11,7 +11,7 @@ export function getConfigPath(): string {
 export async function loadConfig(): Promise<AppConfig> {
   try {
     const raw = await fs.readFile(getConfigPath(), "utf8");
-    return normalizeConfig(JSON.parse(raw) as Partial<AppConfig>);
+    return await normalizeConfig(JSON.parse(raw) as Partial<AppConfig>);
   } catch {
     return normalizeConfig({});
   }
@@ -19,12 +19,12 @@ export async function loadConfig(): Promise<AppConfig> {
 
 export async function saveConfig(input: Partial<AppConfig>): Promise<AppConfig> {
   const current = await loadConfig();
-  const next = normalizeConfig({ ...current, ...input });
+  const next = await normalizeConfig({ ...current, ...input });
   await fs.writeFile(getConfigPath(), JSON.stringify(next, null, 2), "utf8");
   return next;
 }
 
-function normalizeConfig(input: Partial<AppConfig>): AppConfig {
+async function normalizeConfig(input: Partial<AppConfig>): Promise<AppConfig> {
   const defaultCentral = path.join(os.homedir(), "skill-bridge-repo");
   const userWorkspaces = (input.workspaces ?? [])
     .filter((item) => item?.id && item?.path && item.id !== GLOBAL_WORKSPACE_ID)
@@ -35,7 +35,7 @@ function normalizeConfig(input: Partial<AppConfig>): AppConfig {
       autoRefreshSeconds: normalizeAutoRefreshSeconds(item.autoRefreshSeconds)
     }));
 
-  const hasGlobal = hasGlobalSkillWorkspace();
+  const hasGlobal = await hasGlobalSkillWorkspace();
   const homePath = os.homedir();
   const dedupedUser = hasGlobal
     ? userWorkspaces.filter((item) => path.resolve(item.path) !== path.resolve(homePath))
@@ -51,7 +51,7 @@ function normalizeConfig(input: Partial<AppConfig>): AppConfig {
 
   return {
     centralRepo: input.centralRepo?.trim() || defaultCentral,
-    autoPush: input.autoPush ?? true,
+    autoPush: input.autoPush === true,
     defaultTool: input.defaultTool ?? "claude",
     fontSize: Math.max(11, Math.min(22, input.fontSize ?? 15)),
     treeFontScale: normalizeTreeFontScale(input.treeFontScale),
@@ -77,12 +77,11 @@ function normalizeTreeFontScale(value: unknown): number {
   return Math.round(raw * 100) / 100;
 }
 
-function hasGlobalSkillWorkspace(): boolean {
+async function hasGlobalSkillWorkspace(): Promise<boolean> {
   const home = os.homedir();
   for (const tool of Object.keys(TOOL_PATHS) as ToolType[]) {
-    if (existsSync(path.join(home, TOOL_PATHS[tool].workspace))) {
-      return true;
-    }
+    const stat = await fs.stat(path.join(home, TOOL_PATHS[tool].workspace)).catch(() => null);
+    if (stat?.isDirectory()) return true;
   }
   return false;
 }

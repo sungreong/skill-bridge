@@ -1,4 +1,5 @@
 import path from "node:path";
+import { getSkillRootCandidates } from "./skillPaths";
 import { promises as fs } from "node:fs";
 import * as vscode from "vscode";
 import type { GroupTarget, SelectionGroup, SkillFile, SkillTreeNode, ToolType } from "./types";
@@ -36,7 +37,7 @@ export function createExtensionShellTools(args: {
   getUiLanguage: () => UiLanguage;
   updateStatusChromeCore: () => void;
   refresh: () => Promise<unknown>;
-  getSkillRoot: (basePath: string, tool: ToolType, mode: TreeSide) => string;
+  getSkillRoot: (basePath: string, tool: ToolType, mode: TreeSide, relativePath?: string) => Promise<string>;
   isWithinPath: (basePath: string, targetPath: string) => boolean;
   normalizeRel: (input: string) => string;
   getSkillFolderRelativePath: (relativePath: string) => string | null;
@@ -131,7 +132,7 @@ export function createExtensionShellTools(args: {
     ).length;
 
     await Promise.all([...new Set(scopeHints.map((hint) => hint.tool))].map(async (tool) => {
-      await fs.mkdir(path.join(args.getSkillRoot(args.state.centralRepoPath, tool, "central"), "skills"), { recursive: true });
+      await fs.mkdir(path.join(await args.getSkillRoot(args.state.centralRepoPath, tool, "central"), "skills"), { recursive: true });
     }));
 
     const workspaceSelections = args.uniqueSelections(
@@ -239,12 +240,12 @@ export function createExtensionShellTools(args: {
   const getWorkspaceChangedSkillFolder = (absolutePath: string): { tool: ToolType; skillFolderRel: string } | null => {
     const normalizedAbsolute = path.resolve(absolutePath);
     for (const tool of args.state.agents) {
-      const toolRoot = args.getSkillRoot(args.state.workspacePath, tool, "workspace");
-      if (!args.isWithinPath(toolRoot, normalizedAbsolute)) continue;
-      const relativePath = args.normalizeRel(path.relative(toolRoot, normalizedAbsolute));
-      const skillFolderRel = args.getSkillFolderRelativePath(relativePath);
-      if (!skillFolderRel) return null;
-      return { tool, skillFolderRel };
+      for (const toolRoot of getSkillRootCandidates(args.state.workspacePath, tool, "workspace")) {
+        if (!args.isWithinPath(toolRoot, normalizedAbsolute)) continue;
+        const relativePath = args.normalizeRel(path.relative(toolRoot, normalizedAbsolute));
+        const skillFolderRel = args.getSkillFolderRelativePath(relativePath);
+        if (skillFolderRel) return { tool, skillFolderRel };
+      }
     }
     return null;
   };

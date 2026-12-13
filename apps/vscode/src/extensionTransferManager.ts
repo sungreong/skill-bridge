@@ -1,11 +1,11 @@
 import path from "node:path";
-import { promises as fs } from "node:fs";
+import { selectedChanges, sensitiveFiles, summarizeFolders, validateTransfer, writeTransferItem } from "./transferOperations";
 import * as vscode from "vscode";
 import { buildAgentReviewPrompt } from "./reviewPrompt";
 import { buildFolderDiffSummaryRows, renderFolderDiffSummaryHtml } from "./transferDiffViews";
 import { renderTransferManagerHtml } from "./transferManagerView";
 import { collectScopeEntries, getSkillRootCandidates, getWritableSkillRoot } from "./skillPaths";
-import { isManagedSkillPath, mapWithConcurrency, normalizeRel } from "./extensionSupport";
+import { isManagedSkillPath, isToolType, mapWithConcurrency, normalizeRel } from "./extensionSupport";
 import type { SelectionGroup, SkillSelection, ToolType, TransferPlan, TransferPlanItem, TransferPlanSummary, TransferStatus } from "./types";
 import type { UiLanguage } from "./uiLanguage";
 
@@ -15,22 +15,19 @@ export type TransferScopeHint = { tool: ToolType; relativePath: string; kind: "f
 export type TransferPlanOptions = Pick<TransferPlan, "groupContext" | "repoContext" | "scopeContext"> & { scopeHints?: TransferScopeHint[] };
 
 export function hasSelectedTransferChanges(plan: TransferPlan): boolean {
-  return plan.items.some((item) => item.selected && item.status !== "same");
+  return selectedChanges(plan.items).length > 0;
 }
 
 type CreateTransferManagerArgs = {
   tr: TranslationFn;
   toUserError: (error: unknown) => string;
   handleError: (error: unknown) => Promise<void>;
-  output: vscode.OutputChannel;
   getUiLanguage: () => UiLanguage;
   applyPanelBranding: (panel: vscode.WebviewPanel, render: () => void | Promise<void>) => void;
   getWorkspacePath: () => string;
   getCentralRepoPath: () => string;
   getGroups: () => SelectionGroup[];
   uniqueSelections: (selections: SkillSelection[]) => SkillSelection[];
-  exists: (targetPath: string) => Promise<boolean>;
-  copyNode: (src: string, dst: string) => Promise<void>;
   openTransferDiff: (item: TransferPlanItem) => Promise<void>;
   isSameFileContent: (src: string, dst: string, srcSize: number, dstSize: number) => Promise<boolean>;
   updateCentralSkillHistory: (copiedItems: TransferPlanItem[], sourceProjectPath: string) => Promise<void>;
@@ -47,27 +44,7 @@ export function createTransferManager(args: CreateTransferManagerArgs): {
     items: TransferPlanItem[],
     sourceProjectPath: string | null
   ) => Promise<{ copied: number; deleted: number; unchanged: number; failed: number }>;
-  collapseTransferItems: (items: TransferPlanItem[]) => TransferPlanItem[];
 } {
-  const summarizeStatuses = (statuses: TransferStatus[]): TransferStatus => {
-    if (statuses.some((status) => status === "typeChanged")) return "typeChanged";
-    if (statuses.some((status) => status === "modified")) return "modified";
-    const hasAdded = statuses.some((status) => status === "added");
-    const hasRemoved = statuses.some((status) => status === "removed");
-    if (hasAdded && hasRemoved) return "modified";
-    if (hasAdded) return "added";
-    if (hasRemoved) return "removed";
-    return "same";
-  };
-
-  const reasonByStatus = (status: TransferStatus): string => {
-    if (status === "added") return "Child file added";
-    if (status === "removed") return "Child file deleted";
-    if (status === "modified") return "Child file changed";
-    if (status === "typeChanged") return "Child type mismatch";
-    return "Child items are the same";
-  };
-
   const collectSourceScopeEntries = async (
     sourceToolRoots: string[],
     scope: string,
@@ -81,26 +58,6 @@ export function createTransferManager(args: CreateTransferManagerArgs): {
       }
     }
     return merged;
-  };
-
-  const collapseTransferItems = (items: TransferPlanItem[]): TransferPlanItem[] => {
-    const sorted = [...items].sort((left, right) => {
-      const leftFolder = left.entryKind === "folder" ? 0 : 1;
-      const rightFolder = right.entryKind === "folder" ? 0 : 1;
-      if (leftFolder !== rightFolder) return leftFolder - rightFolder;
-      if (left.relativePath.length !== right.relativePath.length) return left.relativePath.length - right.relativePath.length;
-      return left.relativePath.localeCompare(right.relativePath);
-    });
-    const kept: TransferPlanItem[] = [];
-    for (const item of sorted) {
-      const covered = kept.some((parent) => (
-        parent.tool === item.tool
-        && parent.entryKind === "folder"
-        && item.relativePath.startsWith(`${parent.relativePath}/`)
-      ));
-      if (!covered) kept.push(item);
-    }
-    return kept;
   };
 
   const buildTransferPlan = async (
@@ -135,8 +92,10 @@ export function createTransferManager(args: CreateTransferManagerArgs): {
 
     const scopeByTool = new Map<ToolType, Map<string, "file" | "folder">>();
     for (const selected of inferredScopeHints) {
+      if (!isToolType(selected.tool) || !isManagedSkillPath(selected.relativePath)) {
+        throw new Error(args.tr("Only paths under skills are allowed."));
+      }
       const scope = normalizeRel(selected.relativePath);
-      if (!scope || !isManagedSkillPath(scope)) continue;
       const existing = scopeByTool.get(selected.tool) ?? new Map<string, "file" | "folder">();
       const previousKind = existing.get(scope);
       existing.set(scope, previousKind === "folder" || selected.kind === "folder" ? "folder" : "file");
@@ -147,13 +106,19 @@ export function createTransferManager(args: CreateTransferManagerArgs): {
     for (const [tool, scopes] of scopeByTool.entries()) {
       const sourceToolRoots = getSkillRootCandidates(sourceBasePath, tool, sourceMode);
       const targetToolRoot = getWritableSkillRoot(targetBasePath, tool, targetMode);
-      for (const [scope, scopeKind] of scopes.entries()) {
+      const work = [...scopes].filter(([scope]) => {
+        for (let parent = path.posix.dirname(scope); parent !== "."; parent = path.posix.dirname(parent)) {
+          if (scopes.get(parent) === "folder") return false;
+        }
+        return true;
+      });
+      await mapWithConcurrency(work, 4, async ([scope, scopeKind]) => {
         const [sourceEntries, targetEntries] = await Promise.all([
           collectSourceScopeEntries(sourceToolRoots, scope, scopeKind),
           collectScopeEntries(targetToolRoot, scope, scopeKind)
         ]);
         const allPaths = new Set<string>([...sourceEntries.keys(), ...targetEntries.keys()]);
-        const scopeItems = await mapWithConcurrency([...allPaths], 12, async (relativePath) => {
+        const scopeItems = await mapWithConcurrency([...allPaths], work.length > 1 ? 4 : 12, async (relativePath) => {
           if (!isManagedSkillPath(relativePath)) return null;
           const sourceEntry = sourceEntries.get(relativePath);
           const targetEntry = targetEntries.get(relativePath);
@@ -216,35 +181,22 @@ export function createTransferManager(args: CreateTransferManagerArgs): {
           if (!item) continue;
           itemsMap.set(item.key, item);
         }
-      }
+      });
     }
 
-    const allItems = [...itemsMap.values()];
-    for (const folderItem of allItems.filter((item) => item.entryKind === "folder")) {
-      const prefix = `${folderItem.relativePath}/`;
-      const childStatuses = allItems
-        .filter((item) => item.tool === folderItem.tool && item.relativePath.startsWith(prefix))
-        .map((item) => item.status);
-      if (childStatuses.length === 0) continue;
-      const nextStatus = summarizeStatuses(childStatuses);
-      folderItem.status = nextStatus;
-      folderItem.changeKind = nextStatus;
-      folderItem.reason = reasonByStatus(nextStatus);
-      folderItem.selected = nextStatus === "added" || nextStatus === "modified" || nextStatus === "typeChanged";
-      itemsMap.set(folderItem.key, folderItem);
-    }
-
+    summarizeFolders(itemsMap);
     const items = [...itemsMap.values()].sort((left, right) => (
       left.tool.localeCompare(right.tool) || left.relativePath.localeCompare(right.relativePath)
     ));
+    const actions = items.filter((item) => !item.summaryOnly);
     const summary: TransferPlanSummary = {
-      total: items.length,
-      addedCount: items.filter((item) => item.status === "added").length,
-      removedCount: items.filter((item) => item.status === "removed").length,
-      modifiedCount: items.filter((item) => item.status === "modified").length,
-      typeChangedCount: items.filter((item) => item.status === "typeChanged").length,
-      sameCount: items.filter((item) => item.status === "same").length,
-      unchangedCount: items.filter((item) => item.status === "same").length
+      total: actions.length,
+      addedCount: actions.filter((item) => item.status === "added").length,
+      removedCount: actions.filter((item) => item.status === "removed").length,
+      modifiedCount: actions.filter((item) => item.status === "modified").length,
+      typeChangedCount: actions.filter((item) => item.status === "typeChanged").length,
+      sameCount: actions.filter((item) => item.status === "same").length,
+      unchangedCount: actions.filter((item) => item.status === "same").length
     };
     return {
       mode: side === "workspace" ? "workspaceToCentral" : "centralToWorkspace",
@@ -261,7 +213,9 @@ export function createTransferManager(args: CreateTransferManagerArgs): {
     rebuildPlan: () => Promise<TransferPlan>,
     expandPlan?: () => Promise<TransferPlan>
   ): Promise<TransferPlan | null> => {
-    if (!hasSelectedTransferChanges(plan)) return null;
+    if (!plan.items.some((item) => !item.summaryOnly && item.status !== "same")) return null;
+    let refreshCurrent = rebuildPlan;
+    let busy = false;
     let currentPlan = plan;
     const titleForPlan = (): string => currentPlan.mode === "workspaceToCentral"
       ? args.tr("Save to Central - Review Before Applying")
@@ -281,7 +235,6 @@ export function createTransferManager(args: CreateTransferManagerArgs): {
 
     return new Promise<TransferPlan | null>((resolve) => {
       let settled = false;
-      let lastClientError = "";
       const done = (value: TransferPlan | null): void => {
         if (settled) return;
         settled = true;
@@ -290,139 +243,131 @@ export function createTransferManager(args: CreateTransferManagerArgs): {
 
       panel.onDidDispose(() => done(null));
       panel.webview.onDidReceiveMessage(async (messageValue: unknown) => {
-        if (!messageValue || typeof messageValue !== "object") return;
+        if (settled || busy || !messageValue || typeof messageValue !== "object") return;
         const message = messageValue as { type?: string; payload?: unknown };
-        if (message.type === "clientError") {
-          const payload = (message.payload as { message?: string; line?: number; column?: number } | undefined) ?? {};
-          const detail = String(payload.message ?? args.tr("Unknown error"));
-          const line = Number(payload.line ?? 0);
-          const column = Number(payload.column ?? 0);
-          const location = line > 0 ? ` (line ${line}${column > 0 ? `, column ${column}` : ""})` : "";
-          const report = args.tr("Change review screen error: {0}", `${detail}${location}`);
-          if (report === lastClientError) return;
-          lastClientError = report;
-          args.output.appendLine(`[TransferManager:webview] ${report}`);
-          await args.handleError(new Error(report));
-          return;
-        }
         if (message.type === "cancel") {
           done(null);
           panel.dispose();
           return;
         }
-        if (message.type === "openDiff") {
-          const key = String((message.payload as { key?: string } | undefined)?.key ?? "");
-          const item = currentPlan.items.find((entry) => entry.key === key);
-          if (item) await args.openTransferDiff(item);
-          return;
-        }
-        if (message.type === "openFolderDiffSummary") {
-          const payload = (message.payload as { tool?: string; relativePath?: string; itemKeys?: string[] } | undefined) ?? {};
-          const tool = String(payload.tool ?? "");
-          const relativePath = String(payload.relativePath ?? "");
-          const selectedKeys = new Set(Array.isArray(payload.itemKeys) ? payload.itemKeys : []);
-          const targets = currentPlan.items.filter((entry) => selectedKeys.has(entry.key));
-          if (targets.length === 0) return;
-          const summaryPanel = vscode.window.createWebviewPanel(
-            "skillBridgeFolderDiffSummary",
-            args.tr("Folder Diff Summary: {0}/{1}", String(tool), String(relativePath)),
-            vscode.ViewColumn.Active,
-            { enableScripts: true, retainContextWhenHidden: false }
-          );
-          const renderSummary = (): void => {
-            summaryPanel.title = args.tr("Folder Diff Summary: {0}/{1}", String(tool), String(relativePath));
-            summaryPanel.webview.html = renderFolderDiffSummaryHtml(summaryPanel.webview, {
-              mode: currentPlan.mode,
-              tool,
-              relativePath,
-              rows: buildFolderDiffSummaryRows(targets, currentPlan.mode)
-            }, args.getUiLanguage());
-          };
-          renderSummary();
-          args.applyPanelBranding(summaryPanel, renderSummary);
-          summaryPanel.webview.onDidReceiveMessage(async (innerValue: unknown) => {
-            if (!innerValue || typeof innerValue !== "object") return;
-            const inner = innerValue as { type?: string; payload?: unknown };
-            if (inner.type !== "openDiff") return;
-            const key = String((inner.payload as { key?: string } | undefined)?.key ?? "");
-            const target = currentPlan.items.find((entry) => entry.key === key);
-            if (target) await args.openTransferDiff(target);
-          });
-          return;
-        }
-        if (message.type === "refreshPlan") {
-          const selectedKeys = new Set(
-            Array.isArray((message.payload as { selectedKeys?: string[] } | undefined)?.selectedKeys)
-              ? (message.payload as { selectedKeys?: string[] }).selectedKeys
-              : []
-          );
-          try {
-            const refreshed = await rebuildPlan();
+        const keys = (message.payload as { selectedKeys?: unknown } | undefined)?.selectedKeys;
+        const selectedKeys = new Set(Array.isArray(keys) ? keys.filter((key): key is string => typeof key === "string") : []);
+        const notify = async (message: string, tone = "info"): Promise<void> => {
+          if (!settled) await panel.webview.postMessage({ type: "operationDone", payload: { message, tone } });
+        };
+        busy = true;
+        try {
+          if (message.type === "openDiff") {
+            const key = String((message.payload as { key?: string } | undefined)?.key ?? "");
+            const item = currentPlan.items.find((entry) => entry.key === key);
+            if (item) await args.openTransferDiff(item);
+            await notify(args.tr("View Diff"));
+            return;
+          }
+          if (message.type === "openFolderDiffSummary") {
+            const key = String((message.payload as { key?: string } | undefined)?.key ?? "");
+            const folder = currentPlan.items.find((entry) => entry.key === key && entry.entryKind === "folder");
+            if (!folder) return await notify(args.tr("Could not find a folder diff summary target."), "warn");
+            const { tool, relativePath } = folder;
+            const targets = currentPlan.items.filter((entry) => entry.tool === tool && entry.relativePath.startsWith(relativePath + "/"));
+            const summaryPanel = vscode.window.createWebviewPanel(
+              "skillBridgeFolderDiffSummary",
+              args.tr("Folder Diff Summary: {0}/{1}", String(tool), String(relativePath)),
+              vscode.ViewColumn.Active,
+              { enableScripts: true, retainContextWhenHidden: false }
+            );
+            const renderSummary = (): void => {
+              summaryPanel.title = args.tr("Folder Diff Summary: {0}/{1}", String(tool), String(relativePath));
+              summaryPanel.webview.html = renderFolderDiffSummaryHtml(summaryPanel.webview, {
+                mode: currentPlan.mode,
+                tool,
+                relativePath,
+                rows: buildFolderDiffSummaryRows(targets, currentPlan.mode)
+              }, args.getUiLanguage());
+            };
+            renderSummary();
+            args.applyPanelBranding(summaryPanel, renderSummary);
+            summaryPanel.webview.onDidReceiveMessage(async (innerValue: unknown) => {
+              if (!innerValue || typeof innerValue !== "object") return;
+              const inner = innerValue as { type?: string; payload?: unknown };
+              if (inner.type !== "openDiff") return;
+              const key = String((inner.payload as { key?: string } | undefined)?.key ?? "");
+              const target = targets.find((entry) => entry.key === key);
+              try {
+                if (target) await args.openTransferDiff(target);
+              } catch (error) {
+                await args.handleError(error);
+              }
+            });
+            await notify(args.tr("Summary Diff"));
+            return;
+          }
+          if (message.type === "refreshPlan" || message.type === "expandScope") {
+            const expand = message.type === "expandScope";
+            const build = expand && expandPlan ? expandPlan : refreshCurrent;
+            const refreshed = await build();
+            if (settled) return;
+            refreshCurrent = build;
             currentPlan = {
               ...refreshed,
               items: refreshed.items.map((item) => ({
                 ...item,
-                selected: selectedKeys.has(item.key) || (item.selected && selectedKeys.size === 0)
+                selected: !item.summaryOnly && item.status !== "same" && selectedKeys.has(item.key)
               }))
             };
             render();
-          } catch (error) {
-            await args.handleError(error);
-          }
-          return;
-        }
-        if (message.type === "expandScope") {
-          if (!expandPlan) return;
-          try {
-            currentPlan = await expandPlan();
-            render();
-          } catch (error) {
-            await args.handleError(error);
-          }
-          return;
-        }
-        if (message.type === "copyReviewPrompt") {
-          const selectedKeys = new Set(
-            Array.isArray((message.payload as { selectedKeys?: string[] } | undefined)?.selectedKeys)
-              ? (message.payload as { selectedKeys?: string[] }).selectedKeys
-              : []
-          );
-          if (selectedKeys.size === 0) {
-            const errorMessage = args.tr("No items are selected.");
-            vscode.window.showWarningMessage(args.tr("There are no items to include in the AI review prompt. Select items first."));
-            void panel.webview.postMessage({ type: "promptCopyFailed", payload: { message: errorMessage } });
             return;
           }
-          const validSelectedKeys = new Set(currentPlan.items.filter((item) => selectedKeys.has(item.key)).map((item) => item.key));
-          if (validSelectedKeys.size === 0) {
-            const errorMessage = args.tr("Could not find selected items in the current plan.");
-            vscode.window.showWarningMessage(args.tr("Could not find selected items in the current apply plan. Refresh and select again."));
-            void panel.webview.postMessage({ type: "promptCopyFailed", payload: { message: errorMessage } });
+          if (message.type === "copyReviewPrompt") {
+            const valid = new Set(currentPlan.items.filter((item) => selectedKeys.has(item.key)).map((item) => item.key));
+            if (!valid.size) return await notify(args.tr("No items are selected."), "warn");
+            await vscode.env.clipboard.writeText(buildAgentReviewPrompt(currentPlan, valid, args.getUiLanguage()));
+            await notify(args.tr("AI review prompt copied: {0} selected row(s)", String(valid.size)));
             return;
           }
-          try {
-            const prompt = buildAgentReviewPrompt(currentPlan, validSelectedKeys, args.getUiLanguage());
-            await vscode.env.clipboard.writeText(prompt);
-            vscode.window.showInformationMessage(args.tr("AI review prompt copied: {0} selected row(s)", String(validSelectedKeys.size)));
-            void panel.webview.postMessage({ type: "promptCopied", payload: { selectedCount: validSelectedKeys.size } });
-          } catch (error) {
-            const messageText = args.tr("Prompt copy failed: {0}", String(args.toUserError(error)));
-            vscode.window.showWarningMessage(messageText);
-            void panel.webview.postMessage({ type: "promptCopyFailed", payload: { message: messageText } });
+          if (message.type === "apply") {
+            const items = currentPlan.items.map((item) => ({
+              ...item, selected: !item.summaryOnly && item.status !== "same" && selectedKeys.has(item.key)
+            }));
+            const selected = selectedChanges(items);
+            if (!selected.length) return await notify(args.tr("No items are selected."), "warn");
+            const promote = currentPlan.mode === "workspaceToCentral";
+            await validateTransfer(items, args.getWorkspacePath(), args.getCentralRepoPath(), promote);
+            const warnings = promote ? await sensitiveFiles(selected) : [];
+            const overwrite = selected.filter((item) => item.changeKind === "modified" || item.changeKind === "typeChanged");
+            const deleted = selected.filter((item) => item.changeKind === "removed");
+            const action = promote ? args.tr("Save to Central") : args.tr("Bring to Workspace");
+            if (warnings.length) {
+              const answer = await vscode.window.showWarningMessage(
+                args.tr("Possible sensitive information in {0}. Continue?", warnings.join(", ")), { modal: true }, action
+              );
+              if (answer !== action) return await notify(args.tr("Cancel"));
+            }
+            for (const item of overwrite) {
+              if (settled) return;
+              await args.openTransferDiff(item);
+              const label = args.tr("Overwrite");
+              const answer = await vscode.window.showWarningMessage(
+                args.tr("Overwrite {0} in {1}?", item.key, promote ? args.tr("Central") : args.tr("Workspace")),
+                { modal: true }, label
+              );
+              if (answer !== label) return await notify(args.tr("Cancel"));
+            }
+            if (deleted.length) {
+              const answer = await vscode.window.showWarningMessage(
+                args.tr("Delete {0} selected items from {1}?", deleted.length, promote ? args.tr("Central") : args.tr("Workspace")),
+                { modal: true, detail: deleted.map((item) => item.key).join("\n") }, action
+              );
+              if (answer !== action) return await notify(args.tr("Cancel"));
+            }
+            if (settled) return;
+            done({ ...currentPlan, items });
+            panel.dispose();
           }
-          return;
-        }
-        if (message.type === "apply") {
-          const selectedKeys = new Set(
-            Array.isArray((message.payload as { selectedKeys?: string[] } | undefined)?.selectedKeys)
-              ? (message.payload as { selectedKeys?: string[] }).selectedKeys
-              : []
-          );
-          done({
-            ...currentPlan,
-            items: currentPlan.items.map((item) => ({ ...item, selected: selectedKeys.has(item.key) }))
-          });
-          panel.dispose();
+        } catch (error) {
+          await notify(args.toUserError(error), "error");
+        } finally {
+          busy = false;
         }
       });
     });
@@ -432,59 +377,36 @@ export function createTransferManager(args: CreateTransferManagerArgs): {
     items: TransferPlanItem[],
     sourceProjectPath: string | null
   ): Promise<{ copied: number; deleted: number; unchanged: number; failed: number }> => {
-    const selected = collapseTransferItems(items.filter((item) => item.selected));
-    let copied = 0;
-    let deleted = 0;
-    let unchanged = 0;
-    let failed = 0;
+    const selected = selectedChanges(items);
+    await validateTransfer(items, args.getWorkspacePath(), args.getCentralRepoPath(), sourceProjectPath !== null);
     const copiedItems: TransferPlanItem[] = [];
-    const firstPass = selected.filter((item) => item.status === "removed" || item.status === "typeChanged");
-    const secondPass = selected.filter((item) => item.status !== "removed" && item.status !== "typeChanged");
-
+    const errors: string[] = [];
+    let deleted = 0;
     const applyItem = async (item: TransferPlanItem): Promise<void> => {
       try {
-        if (item.status === "same") {
-          unchanged += 1;
-          return;
-        }
-        if (item.status === "removed") {
-          if (await args.exists(item.dst)) {
-            await fs.rm(item.dst, { recursive: true, force: true });
-            deleted += 1;
-          } else {
-            unchanged += 1;
-          }
-          return;
-        }
-        if (item.status === "typeChanged" && await args.exists(item.dst)) {
-          await fs.rm(item.dst, { recursive: true, force: true });
-        }
-        if (item.entryKind === "folder") {
-          await args.copyNode(item.src, item.dst);
-        } else {
-          await fs.mkdir(path.dirname(item.dst), { recursive: true });
-          await fs.copyFile(item.src, item.dst);
-        }
-        copied += 1;
-        copiedItems.push(item);
-      } catch {
-        failed += 1;
+        await writeTransferItem(item);
+        if (item.changeKind === "removed") deleted++;
+        else copiedItems.push(item);
+      } catch (error) {
+        errors.push(item.key + " — " + args.toUserError(error));
       }
     };
-
-    await mapWithConcurrency(firstPass, 6, applyItem);
-    await mapWithConcurrency(secondPass, 6, applyItem);
-
+    const removals = selected.filter((item) => item.changeKind === "removed");
+    await mapWithConcurrency(removals.filter((item) => item.entryKind === "file"), 6, applyItem);
+    const directories = removals.filter((item) => item.entryKind === "folder");
+    for (const folder of directories.sort((a, b) => b.relativePath.length - a.relativePath.length)) await applyItem(folder);
+    for (const item of selected.filter((item) => item.changeKind === "typeChanged")) await applyItem(item);
+    await mapWithConcurrency(selected.filter((item) => item.changeKind === "added" || item.changeKind === "modified"), 6, applyItem);
+    if (errors.length) await args.handleError(new Error(errors.join("\n")));
     if (copiedItems.length > 0 && sourceProjectPath) {
       await args.updateCentralSkillHistory(copiedItems, sourceProjectPath);
     }
-    return { copied, deleted, unchanged, failed };
+    return { copied: copiedItems.length, deleted, unchanged: 0, failed: errors.length };
   };
 
   return {
     buildTransferPlan,
     openTransferManagerTab,
-    applyTransferPlan,
-    collapseTransferItems
+    applyTransferPlan
   };
 }
